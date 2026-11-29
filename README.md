@@ -1,4 +1,4 @@
-# EuroPDF Editor 🇪🇺
+# Papyra 🇪🇺
 
 **Ein datenschutzfreundlicher PDF-Editor im Stil von Adobe Acrobat – Made in Europe with Mistral AI.**
 
@@ -15,18 +15,6 @@ Läuft **komplett lokal im Browser**: Deine PDFs werden nie hochgeladen. Kein Se
 | **KI (optional)** | Mit dem Dokument chatten & zusammenfassen lassen – via Mistral AI |
 
 Tastenkürzel: `1–7` Werkzeug wählen · `Esc` Auswahlwerkzeug · `Strg/Cmd + S` Speichern · `Enter` Text bestätigen · `Shift+Enter` Zeilenumbruch im Textfeld.
-
-## Auf Netlify kostenlos hosten
-
-Die Seite ist pure Statik (HTML/CSS/JS) – **kein Build-Step, kein Node-Server**. Kostenloser Netlify-Tarif genügt.
-
-**Variante A – Git (empfohlen):**
-1. Dieses Repository auf GitHub mit Netlify verbinden (*Add new site → Import an existing project*).
-2. Einstellungen: Build command **leer lassen**, Publish directory `.`, dann *Deploy*.
-
-**Variante B – Drag & Drop:**
-1. Repository herunterladen (ZIP) und entpacken.
-2. Auf [app.netlify.com/drop](https://app.netlify.com/drop) den Ordner hineinziehen. Fertig.
 
 ## Lokal starten
 

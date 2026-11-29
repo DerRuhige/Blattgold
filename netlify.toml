@@ -1,4 +1,4 @@
-# Netlify-Konfiguration – EuroPDF Editor
+# Netlify-Konfiguration – Papyra
 # Statische Seite, kein Build-Step nötig. Alle PDFs bleiben im Browser des Nutzers.
 
 [build]

@@ -1,4 +1,4 @@
-/* EuroPDF Editor – 100 % lokaler PDF-Editor im Browser.
+/* Papyra – 100 % lokaler PDF-Editor im Browser.
    Made in Europe with Mistral AI. */
 
 "use strict";
@@ -857,9 +857,9 @@ const aiDrawer = $("aiDrawer");
 const aiChat = $("aiChat");
 const aiInput = $("aiInput");
 
-$("aiKeyInput").value = localStorage.getItem("europdf.mistralKey") || "";
+$("aiKeyInput").value = localStorage.getItem("papyra.mistralKey") || "";
 $("aiKeyInput").addEventListener("change", (e) => {
-  localStorage.setItem("europdf.mistralKey", e.target.value.trim());
+  localStorage.setItem("papyra.mistralKey", e.target.value.trim());
 });
 
 $("btnAi").addEventListener("click", () => {
