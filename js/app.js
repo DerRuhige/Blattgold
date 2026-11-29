@@ -27,6 +27,7 @@ const state = {
   rendering: false,
   dirty: false,
   sel: null,
+  textItems: {},   // pro Seite: Textzeilen aus dem Original (für Klick-auf-Text-Bearbeitung)
 };
 
 /* ---------- DOM ---------- */
@@ -82,6 +83,7 @@ async function openFile(file) {
 async function loadDocument() {
   if (state.pdfDoc) state.pdfDoc.destroy();
   state.pdfDoc = await pdfjsLib.getDocument({ data: state.bytes.slice(0) }).promise;
+  state.textItems = {};
   if (state.pageAnnotations.length !== state.pdfDoc.numPages) {
     const ann = state.pageAnnotations;
     state.pageAnnotations = Array.from(
@@ -164,9 +166,9 @@ function drawAnnotations(pageIndex, overlay, viewport) {
   ctx.clearRect(0, 0, overlay.width, overlay.height);
   const anns = state.pageAnnotations[pageIndex] || [];
   for (const a of anns) {
-    const pts = a.points.map((p) => viewport.convertToViewportPoint(p[0], p[1]));
     if (a.type === "draw") {
-      if (pts.length < 2) continue;
+      if (!a.points || a.points.length < 2) continue;
+      const pts = a.points.map((p) => viewport.convertToViewportPoint(p[0], p[1]));
       ctx.strokeStyle = a.color;
       ctx.lineWidth = a.width * state.scale;
       ctx.lineCap = "round";
@@ -176,25 +178,25 @@ function drawAnnotations(pageIndex, overlay, viewport) {
       for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k][0], pts[k][1]);
       ctx.stroke();
     } else if (a.type === "highlight" || a.type === "whiteout") {
-      const [x, y] = pts[0];
-      ctx.fillStyle = a.type === "highlight"
-        ? a.color + "59"
-        : "#ffffff";
-      ctx.fillRect(x, y, a.w * state.scale, a.h * state.scale);
+      const [x, yTop] = viewport.convertToViewportPoint(a.x, a.y + a.h);
+      ctx.fillStyle = a.type === "highlight" ? a.color + "59" : "#ffffff";
+      ctx.fillRect(x, yTop, a.w * state.scale, a.h * state.scale);
       if (a.type === "whiteout") {
         ctx.strokeStyle = "#cccccc88";
-        ctx.strokeRect(x, y, a.w * state.scale, a.h * state.scale);
+        ctx.strokeRect(x, yTop, a.w * state.scale, a.h * state.scale);
       }
     } else if (a.type === "text") {
+      const [x, y] = viewport.convertToViewportPoint(a.x, a.y);
       ctx.fillStyle = a.color;
-      ctx.font = `${a.size * state.scale}px "Segoe UI", sans-serif`;
+      ctx.font = `${a.size * state.scale}px Spectral, Georgia, serif`;
       ctx.textBaseline = "top";
       const lines = a.text.split("\n");
-      lines.forEach((line, k) => ctx.fillText(line, pts[0][0], pts[0][1] + k * a.size * state.scale * 1.25));
+      lines.forEach((line, k) => ctx.fillText(line, x, y + k * a.size * state.scale * 1.25));
     } else if (a.type === "image") {
+      const [x, yTop] = viewport.convertToViewportPoint(a.x, a.y + a.h);
       const img = new Image();
       img.onload = () => {
-        ctx.drawImage(img, pts[0][0], pts[0][1], a.w * state.scale, a.h * state.scale);
+        ctx.drawImage(img, x, yTop, a.w * state.scale, a.h * state.scale);
       };
       img.src = a.dataUrl;
     }
@@ -288,7 +290,7 @@ function attachOverlayHandlers(overlay, pageIndex, page, viewport, scale) {
     const p = overlayPos(overlay, e);
 
     if (state.tool === "text") {
-      openTextInput(overlay, p, pageIndex, viewport, scale);
+      openTextAt(overlay, p, pageIndex, viewport, scale);
       return;
     }
     if (state.tool === "image") {
@@ -408,7 +410,79 @@ function attachOverlayHandlers(overlay, pageIndex, page, viewport, scale) {
   });
 }
 
-/* --- Text-Werkzeug --- */
+/* --- Text-Werkzeug ---
+   Klick auf bestehenden Text: Original wird überdeckt, editierbarer Ersatz
+   an gleicher Stelle eingefügt. Klick auf freie Fläche: neuer Text. */
+
+async function getTextItems(pageIndex) {
+  if (state.textItems[pageIndex]) return state.textItems[pageIndex];
+  const page = await state.pdfDoc.getPage(pageIndex + 1);
+  const content = await page.getTextContent();
+  const lines = [];
+  for (const it of content.items) {
+    if (!it.str || !it.str.trim()) continue;
+    const e = it.transform[4];
+    const f = it.transform[5];
+    const fs = Math.abs(it.transform[3]) || it.height || 12;
+    let line = lines.find((L) => Math.abs(L.f - f) < Math.max(2, fs * 0.4) && Math.abs(L.fs - fs) < fs);
+    if (!line) {
+      line = { f, fs, items: [] };
+      lines.push(line);
+    }
+    line.items.push(it);
+  }
+  const result = lines.map((L) => {
+    const sorted = L.items.slice().sort((p, q) => p.transform[4] - q.transform[4]);
+    const first = sorted[0];
+    const last = sorted[sorted.length - 1];
+    return {
+      x: first.transform[4],
+      y: L.f,
+      w: last.transform[4] + (last.width || 0) - first.transform[4],
+      fs: L.fs,
+      text: sorted.map((i) => i.str).join(""),
+    };
+  }).filter((L) => L.text.trim());
+  state.textItems[pageIndex] = result;
+  return result;
+}
+
+async function openTextAt(overlay, p, pageIndex, viewport, scale) {
+  const [px, py] = viewport.convertToPdfPoint(p.x, p.y);
+  let hit = null;
+  try {
+    const lines = await getTextItems(pageIndex);
+    hit = lines.find((L) =>
+      px >= L.x - 2 && px <= L.x + L.w + 2 &&
+      py >= L.y - L.fs * 0.35 && py <= L.y + L.fs * 0.9);
+  } catch (err) {
+    console.warn("Texterkennung fehlgeschlagen:", err);
+  }
+
+  if (hit) {
+    const anns = state.pageAnnotations[pageIndex];
+    anns.unshift({
+      type: "whiteout",
+      x: hit.x - 1, y: hit.y - hit.fs * 0.3,
+      w: hit.w + 2, h: hit.fs * 1.3,
+      color: "#ffffff",
+    });
+    anns.push({
+      type: "text",
+      x: hit.x, y: hit.y + hit.fs,
+      text: hit.text,
+      size: hit.fs,
+      color: "#191308",
+    });
+    state.dirty = true;
+    updateThumbBadge(pageIndex);
+    drawAnnotations(pageIndex, overlay, viewport);
+    const a = anns[anns.length - 1];
+    openTextInput(overlay, p, pageIndex, viewport, scale, a, anns.length - 1);
+  } else {
+    openTextInput(overlay, p, pageIndex, viewport, scale);
+  }
+}
 
 function openTextInput(overlay, p, pageIndex, viewport, scale, existing = null, existingIdx = -1) {
   if (overlay.parentElement.querySelector(".text-input-float")) return;
@@ -640,7 +714,7 @@ async function savePdf() {
     }
 
     const out = await pdf.save();
-    downloadBytes(out, suggestFilename("vergoldet"));
+    downloadBytes(out, suggestFilename("bearbeitet"));
     showSaveStamp();
     state.dirty = false;
   } catch (err) {

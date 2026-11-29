@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Spectral:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="css/style.css?v=3" />
+  <link rel="stylesheet" href="css/style.css?v=4" />
 </head>
 <body>
 
@@ -79,9 +79,9 @@
           <p>Blattgold arbeitet vollständig lokal — deine PDFs verlassen den Browser nicht.</p>
           <h4>Text bearbeiten</h4>
           <ul>
-            <li>Werkzeug „Text“ wählen, auf die Seite klicken, tippen, Enter</li>
-            <li>Bestehenden Text zuerst mit „Abdecken“ überdecken, dann neuen Text setzen</li>
-            <li>Eigenen Text doppelt anklicken, um ihn zu ändern</li>
+            <li>Werkzeug „Text“ wählen → auf bestehenden Text klicken, um ihn zu bearbeiten</li>
+            <li>Auf freier Fläche klicken, um neuen Text einzufügen — tippen, dann Enter</li>
+            <li>Eigenen Text auch später doppelt anklicken zum Ändern, Entf löscht ihn</li>
           </ul>
           <h4>Bedienung</h4>
           <ul>
@@ -98,7 +98,7 @@
 
     <section class="toolbar" aria-label="Werkzeugfach">
       <button class="tool active" data-tool="select" title="Auswählen & verschieben (Taste 1)" aria-label="Auswählen"><svg viewBox="0 0 20 20"><path d="M5 3.5 15.5 9l-4.6 1.4L9.5 15z"/></svg></button>
-      <button class="tool" data-tool="text" title="Text einfügen (Taste 2)" aria-label="Text"><svg viewBox="0 0 20 20"><path d="M4 4.5h12"/><path d="M10 4.5V16"/><path d="M7.5 16h5"/></svg></button>
+      <button class="tool" data-tool="text" title="Text einfügen oder bearbeiten (Taste 2)" aria-label="Text"><svg viewBox="0 0 20 20"><path d="M4 4.5h12"/><path d="M10 4.5V16"/><path d="M7.5 16h5"/></svg></button>
       <button class="tool" data-tool="draw" title="Zeichnen (Taste 3)" aria-label="Zeichnen"><svg viewBox="0 0 20 20"><path d="M13.5 3.5 16.5 6.5 8 15H5v-3z"/><path d="M11.5 5.5l3 3"/></svg></button>
       <button class="tool" data-tool="highlight" title="Markieren (Taste 4)" aria-label="Markieren"><svg viewBox="0 0 20 20"><path d="M6 13.5 13 6l2.5 2.5-7 7H6z"/><path d="M4 17h7" /></svg></button>
       <button class="tool" data-tool="whiteout" title="Abdecken (Taste 5)" aria-label="Abdecken"><svg viewBox="0 0 20 20"><rect x="4" y="4" width="12" height="12"/><path class="fill-half" d="M4 4h12v6H4z"/></svg></button>
@@ -183,6 +183,6 @@
 
   <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
-  <script src="js/app.js?v=3"></script>
+  <script src="js/app.js?v=4"></script>
 </body>
 </html>
