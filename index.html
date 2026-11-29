@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EuroPDF Editor – PDFs bearbeiten im Browser</title>
+  <meta name="description" content="Datenschutzfreundlicher PDF-Editor, der komplett lokal im Browser läuft. Made in Europe with Mistral AI." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%232547d8'/%3E%3Ctext x='16' y='22' font-size='16' font-family='sans-serif' font-weight='bold' fill='white' text-anchor='middle'%3EPDF%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-logo">PDF</span>
+      <span class="brand-name">EuroPDF <small>Editor</small></span>
+      <span class="brand-flag" title="Made in Europe with Mistral AI">🇪🇺</span>
+    </div>
+
+    <div class="topbar-actions">
+      <button id="btnOpen" class="btn btn-primary" title="PDF öffnen">📂 PDF öffnen</button>
+      <button id="btnMerge" class="btn" title="Weitere PDFs anhängen">➕ Zusammenführen</button>
+      <span class="separator"></span>
+      <button id="btnUndo" class="btn" title="Letzte Bearbeitung dieser Seite entfernen">↩️ Undo</button>
+      <span class="separator"></span>
+      <button id="btnAi" class="btn" title="Mit Mistral AI über das Dokument sprechen">🤖 Mistral AI</button>
+      <button id="btnSave" class="btn btn-primary" title="Bearbeitete PDF herunterladen">💾 Speichern</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-tabs">
+        <button class="tab active" data-tab="pages">Seiten</button>
+        <button class="tab" data-tab="info">Info</button>
+      </div>
+      <div class="tab-panel" id="panelPages">
+        <div class="page-actions">
+          <button class="btn btn-sm" id="btnRotLeft" title="Seite nach links drehen">↺</button>
+          <button class="btn btn-sm" id="btnRotRight" title="Seite nach rechts drehen">↻</button>
+          <button class="btn btn-sm" id="btnPageUp" title="Seite nach oben verschieben">⬆</button>
+          <button class="btn btn-sm" id="btnPageDown" title="Seite nach unten verschieben">⬇</button>
+          <button class="btn btn-sm btn-danger" id="btnPageDelete" title="Seite löschen">🗑</button>
+        </div>
+        <div id="thumbList" class="thumb-list"></div>
+      </div>
+      <div class="tab-panel hidden" id="panelInfo">
+        <div class="info-box">
+          <h3>EuroPDF Editor</h3>
+          <p><strong>100 % lokal.</strong> Deine PDFs verlassen deinen Browser nicht. Kein Upload, kein Server, keine Cookies.</p>
+          <p><strong>Made in Europe</strong> – optionale KI-Funktionen werden von <a href="https://mistral.ai" target="_blank" rel="noopener">Mistral AI</a> (Frankreich 🇪🇺) bereitgestellt. Dein API-Schlüssel bleibt nur in deinem Browser gespeichert.</p>
+          <h4>Werkzeuge</h4>
+          <ul>
+            <li>✍️ Text einfügen</li>
+            <li>✏️ Freihand zeichnen</li>
+            <li>🖍️ Markieren (Highlight)</li>
+            <li>⬜ Schwärzen / Abdecken</li>
+            <li>🖼️ Bild einfügen</li>
+            <li>🖋️ Unterschrift</li>
+            <li>📄 Seiten drehen, löschen, sortieren</li>
+            <li>🔗 PDFs zusammenführen</li>
+          </ul>
+        </div>
+      </div>
+    </aside>
+
+    <section class="toolbar">
+      <button class="tool active" data-tool="select" title="Auswahl / Scrolling (Taste 1)">🖐️</button>
+      <button class="tool" data-tool="text" title="Text einfügen (Taste 2)">✍️</button>
+      <button class="tool" data-tool="draw" title="Freihand zeichnen (Taste 3)">✏️</button>
+      <button class="tool" data-tool="highlight" title="Text markieren (Taste 4)">🖍️</button>
+      <button class="tool" data-tool="whiteout" title="Schwärzen / Abdecken (Taste 5)">⬜</button>
+      <button class="tool" data-tool="image" title="Bild einfügen (Taste 6)">🖼️</button>
+      <button class="tool" data-tool="signature" title="Unterschrift platzieren (Taste 7)">🖋️</button>
+      <span class="separator"></span>
+      <input type="color" id="colorPicker" value="#e11d1d" title="Farbe" />
+      <select id="sizePicker" title="Größe">
+        <option value="8">8 pt</option>
+        <option value="12" selected>12 pt</option>
+        <option value="16">16 pt</option>
+        <option value="24">24 pt</option>
+        <option value="32">32 pt</option>
+      </select>
+      <span class="separator"></span>
+      <button class="btn btn-sm" id="btnZoomOut" title="Herauszoomen">➖</button>
+      <span id="zoomLabel">100 %</span>
+      <button class="btn btn-sm" id="btnZoomIn" title="Hineinzoomen">➕</button>
+    </section>
+
+    <section class="viewer-wrap">
+      <div id="dropZone" class="dropzone">
+        <div class="drop-inner">
+          <div class="drop-icon">📄</div>
+          <h2>PDF hierher ziehen</h2>
+          <p>oder klicken, um eine Datei auszuwählen.</p>
+          <p class="drop-privacy">🔒 Verarbeitung erfolgt vollständig lokal in deinem Browser.</p>
+          <button class="btn btn-primary" id="btnOpenEmpty">📂 PDF auswählen</button>
+        </div>
+      </div>
+      <div id="viewer" class="viewer hidden"></div>
+      <div id="loading" class="loading hidden"><div class="spinner"></div><span>Lade PDF …</span></div>
+    </section>
+
+    <aside class="ai-drawer hidden" id="aiDrawer">
+      <div class="ai-header">
+        <h3>🤖 Mistral AI</h3>
+        <button class="btn btn-sm" id="btnAiClose">✕</button>
+      </div>
+      <div class="ai-key-row" id="aiKeyRow">
+        <label for="aiKeyInput">Mistral API-Schlüssel <small>(bleibt lokal im Browser)</small></label>
+        <input type="password" id="aiKeyInput" placeholder="z. B. 9xYz…" autocomplete="off" />
+        <p class="hint">Kostenlos erstellen auf <a href="https://console.mistral.ai" target="_blank" rel="noopener">console.mistral.ai</a> – europäischer Anbieter aus Frankreich.</p>
+      </div>
+      <div id="aiChat" class="ai-chat"></div>
+      <div class="ai-actions">
+        <button class="btn btn-sm" id="btnSummarize">📝 Zusammenfassen</button>
+      </div>
+      <form id="aiForm" class="ai-form">
+        <input type="text" id="aiInput" placeholder="Frage zum Dokument stellen …" autocomplete="off" />
+        <button type="submit" class="btn btn-primary">Senden</button>
+      </form>
+    </aside>
+  </main>
+
+  <div id="signatureModal" class="modal hidden">
+    <div class="modal-box">
+      <h3>Unterschrift zeichnen</h3>
+      <canvas id="sigPad" width="500" height="200"></canvas>
+      <div class="modal-actions">
+        <button class="btn" id="btnSigClear">Löschen</button>
+        <button class="btn" id="btnSigCancel">Abbrechen</button>
+        <button class="btn btn-primary" id="btnSigOk">Übernehmen</button>
+      </div>
+    </div>
+  </div>
+
+  <input type="file" id="fileInput" accept="application/pdf" hidden />
+  <input type="file" id="imageInput" accept="image/png,image/jpeg" hidden />
+  <input type="file" id="mergeInput" accept="application/pdf" multiple hidden />
+
+  <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
