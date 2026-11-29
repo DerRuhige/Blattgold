@@ -516,7 +516,8 @@ async function savePdf() {
     }
 
     const out = await pdf.save();
-    downloadBytes(out, suggestFilename("bearbeitet"));
+    downloadBytes(out, suggestFilename("vergoldet"));
+    showSaveStamp();
     state.dirty = false;
   } catch (err) {
     console.error(err);
@@ -536,6 +537,46 @@ function suggestFilename(suffix) {
   if (!state.fileName) return `dokument-${suffix}.pdf`;
   const base = state.fileName.replace(/\.pdf$/i, "");
   return `${base}-${suffix}.pdf`;
+}
+
+/* Signaturmoment: der Präge-Stempel */
+
+function showSaveStamp() {
+  const stamp = $("saveStamp");
+  if (!stamp) return;
+  stamp.querySelector(".save-stamp-date").textContent =
+    new Date().toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" });
+  stamp.classList.remove("hidden");
+  stamp.style.animation = "none";
+  void stamp.offsetWidth;
+  stamp.style.animation = "";
+  document.body.classList.add("schauert");
+  clearTimeout(stamp._t);
+  stamp._t = setTimeout(() => {
+    stamp.classList.add("hidden");
+    document.body.classList.remove("schauert");
+  }, 1900);
+}
+
+/* Leerzustand: der Blattgold-Stapel neigt sich zum Cursor */
+
+const leafStack = $("leafStack");
+if (leafStack) {
+  const dropZoneEl = $("dropZone");
+  dropZoneEl.addEventListener("pointermove", (e) => {
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const r = leafStack.getBoundingClientRect();
+    const dx = (e.clientX - (r.left + r.width / 2)) / r.width;
+    const dy = (e.clientY - (r.top + r.height / 2)) / r.height;
+    leafStack.style.setProperty("--ry", (dx * 16) + "deg");
+    leafStack.style.setProperty("--rz", (dx * -6) + "deg");
+    leafStack.style.setProperty("--rx", 24 - dy * 10 + "deg");
+  });
+  dropZoneEl.addEventListener("pointerleave", () => {
+    leafStack.style.setProperty("--ry", "0deg");
+    leafStack.style.setProperty("--rz", "0deg");
+    leafStack.style.setProperty("--rx", "24deg");
+  });
 }
 
 function toastInfo(message) {
@@ -866,8 +907,8 @@ $("btnAi").addEventListener("click", () => {
   aiDrawer.classList.toggle("hidden");
   if (!aiDrawer.classList.contains("hidden") && !aiChat.children.length) {
     addAiMsg("bot", state.pdfDoc
-      ? "Hallo! Ich bin bereit. Stelle mir Fragen zum geöffneten Dokument oder klicke auf „Zusammenfassen“."
-      : "Hallo! Öffne zuerst eine PDF – dann kann ich Fragen zum Inhalt beantworten und zusammenfassen.");
+      ? "Die Sprachhilfe ist bereit. Stelle Fragen zum geöffneten Blatt oder lass es zusammenfassen."
+      : "Öffne zuerst ein Blatt – dann kann ich Fragen zum Inhalt beantworten und zusammenfassen.");
   }
 });
 $("btnAiClose").addEventListener("click", () => aiDrawer.classList.add("hidden"));
@@ -949,12 +990,12 @@ $("aiForm").addEventListener("submit", async (e) => {
     thinking.textContent = await askMistral(q);
   } catch (err) {
     thinking.className = "ai-msg error";
-    thinking.textContent = "⚠️ " + err.message;
+    thinking.textContent = "Fehler: " + err.message;
   }
 });
 
 $("btnSummarize").addEventListener("click", async () => {
-  addAiMsg("user", "📝 Bitte fasse das Dokument zusammen.");
+  addAiMsg("user", "Bitte fasse das Dokument zusammen.");
   const thinking = addAiMsg("bot", "Erstelle Zusammenfassung …");
   try {
     thinking.textContent = await askMistral(
@@ -963,7 +1004,7 @@ $("btnSummarize").addEventListener("click", async () => {
     );
   } catch (err) {
     thinking.className = "ai-msg error";
-    thinking.textContent = "⚠️ " + err.message;
+    thinking.textContent = "Fehler: " + err.message;
   }
 });
 
