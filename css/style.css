@@ -325,52 +325,34 @@ body {
   z-index: 30;
 }
 
-/* ---------- Leerzustand: der Blattgold-Stapel ---------- */
+/* ---------- Leerzustand ---------- */
 
 .dropzone {
   position: absolute; inset: 0;
   display: flex; align-items: center; justify-content: center;
 }
 .drop-inner, .bench-empty { text-align: center; max-width: 440px; padding: 20px; }
-
-.leaf-stack {
-  position: relative;
-  width: 150px; height: 104px;
-  margin: 0 auto 30px;
-  transform: perspective(600px) rotateX(var(--rx, 24deg)) rotateY(var(--ry, 0deg)) rotateZ(var(--rz, 0deg));
-  transition: transform 200ms ease-out;
-}
-
-.dropzone.dragover .leaf-stack {
-  transform: perspective(600px) rotateX(14deg) rotateY(0deg) scale(1.08);
-}
-.dropzone.dragover .leaf-gold {
-  box-shadow: inset 0 0 0 2px var(--pergament), 0 10px 24px -6px #000000B3;
-}
-.leaf {
-  position: absolute; inset: 0;
-  border-radius: 1px;
-  border: 1px solid #0A0704;
-}
-.leaf-back { background: #6B5320; transform: translate(14px, 14px); }
-.leaf-mid  { background: #A67C1A; transform: translate(7px, 7px); }
-.leaf-gold {
-  background: linear-gradient(160deg, #E8C14A 0%, #D9A726 55%, #B4891C 100%);
-  box-shadow: inset 0 0 0 1px #F0DA8C, 0 10px 24px -6px #000000B3;
+.dropzone.dragover {
+  outline: 2px dashed var(--gold);
+  outline-offset: -16px;
+  background: #D9A7260F;
 }
 
 .bench-empty h2 {
   font-family: "Cinzel", serif;
-  font-size: clamp(26px, 4vw, 40px);
+  font-size: clamp(24px, 3.5vw, 34px);
   font-weight: 600;
   letter-spacing: .04em;
   color: var(--pergament);
   margin-bottom: 10px;
   text-wrap: balance;
 }
-.bench-empty p { color: var(--pergament-dunkel); margin-bottom: 10px; }
+.bench-empty p { color: var(--pergament-dunkel); margin-bottom: 12px; }
+.bench-actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin-bottom: 12px; }
 .drop-privacy { font-size: 13px; }
-.bench-empty .btn { margin-top: 10px; }
+
+.btn-ghost { background: transparent; }
+.btn-ghost:hover { background: var(--leder-hell); }
 
 /* ---------- Ladezustand: das Blatt wird gehoben ---------- */
 
@@ -386,15 +368,22 @@ body {
   text-transform: uppercase;
   color: var(--pergament-dunkel);
 }
-.leaf-load {
-  width: 58px; height: 78px;
-  background: var(--gold);
-  box-shadow: inset 0 0 0 1px #F0DA8C;
-  animation: blatt-heben 900ms var(--ease-stempel) infinite;
+.load-bar {
+  width: 220px; height: 3px;
+  background: var(--leder-hell);
+  border-radius: 1px;
+  overflow: hidden;
 }
-@keyframes blatt-heben {
-  0%, 100% { transform: translateY(0) rotate(0deg); }
-  50% { transform: translateY(-14px) rotate(-4deg); }
+.load-bar::after {
+  content: "";
+  display: block;
+  width: 40%; height: 100%;
+  background: var(--gold);
+  animation: laden 1s ease-in-out infinite;
+}
+@keyframes laden {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(350%); }
 }
 
 /* ---------- Sprachhilfe (Mistral) ---------- */
@@ -466,8 +455,8 @@ body {
 .save-stamp-word {
   font-family: "Cinzel", serif;
   font-weight: 700;
-  font-size: 30px;
-  letter-spacing: .16em;
+  font-size: 20px;
+  letter-spacing: .12em;
   text-transform: uppercase;
 }
 .save-stamp-date {
@@ -483,10 +472,7 @@ body {
   75%  { transform: scale(1.03) rotate(-8deg); }
   100% { transform: scale(1) rotate(-8deg); }
 }
-body.schauert { animation: gebeug .18s .2s; }
-@keyframes gebeug { 50% { transform: translate(1px, 2px); } }
-
-/* ---------- Modal: das Prägekissen ---------- */
+/* ---------- Modal ---------- */
 
 .modal {
   position: fixed; inset: 0;

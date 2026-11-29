@@ -15,7 +15,7 @@
 
 ## Signaturmoment
 
-Beim Speichern schlägt ein roter Präge-Stempel „VERGOLDET" mit Datum in die Ecke des Fensters — Overshoot, Papiergebeug im Body, Tintenverlauf über einen SVG-Verdrängungsfilter.
+Beim Speichern stampft ein kleiner roter Präge-Stempel „Gespeichert" mit Datum kurz auf (1,5 s) — Funktionsbestätigung im Konzeptstil, nicht Dekoration.
 
 ## Farbe (nach Material und Rolle benannt)
 
@@ -61,8 +61,8 @@ Kontrast: Pergament auf Walnuss ≈ 11:1 · Tusche auf Gold ≈ 7:1 · Gold auf 
 
 ## Textstimme
 
-Werkstattsprache, konkret, kein Marketing. Beispiele: „Das Blatt liegt bereit." · „Dein Dokument verlässt die Werkbank nicht." · „Werkzeug wechseln: Tasten 1–7."
-Nie: endlich, nahtlos, revolutionär, „Jetzt starten".
+Nüchtern und Standard: Die Bedienung braucht keine Erklärung. Funktionsnamen sind die üblichen Begriffe (Öffnen, Speichern, Neu, Zusammenführen, Text, Zeichnen, Markieren, Abdecken). Konzept-Sprache nur als Beiklang („Alles bleibt in deinem Browser").
+Nie: endlich, nahtlos, revolutionär, „Jetzt starten", Werkstatt-Metaphern als Funktionsnamen.
 
 ## Ausnahmen (bewusste „Tells")
 
