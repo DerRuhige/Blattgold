@@ -1,4 +1,4 @@
-# Netlify-Konfiguration – Papyra
+# Netlify-Konfiguration – Blattgold
 # Statische Seite, kein Build-Step nötig. Alle PDFs bleiben im Browser des Nutzers.
 
 [build]

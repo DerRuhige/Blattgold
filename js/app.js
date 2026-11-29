@@ -1,4 +1,4 @@
-/* Papyra – 100 % lokaler PDF-Editor im Browser.
+/* Blattgold – 100 % lokaler PDF-Editor im Browser.
    Made in Europe with Mistral AI. */
 
 "use strict";
@@ -857,9 +857,9 @@ const aiDrawer = $("aiDrawer");
 const aiChat = $("aiChat");
 const aiInput = $("aiInput");
 
-$("aiKeyInput").value = localStorage.getItem("papyra.mistralKey") || "";
+$("aiKeyInput").value = localStorage.getItem("blattgold.mistralKey") || "";
 $("aiKeyInput").addEventListener("change", (e) => {
-  localStorage.setItem("papyra.mistralKey", e.target.value.trim());
+  localStorage.setItem("blattgold.mistralKey", e.target.value.trim());
 });
 
 $("btnAi").addEventListener("click", () => {
