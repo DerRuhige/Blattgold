@@ -259,7 +259,7 @@ body {
   cursor: pointer;
 }
 
-#sizePicker, #aiKeyInput, #aiInput, select {
+#sizePicker, #aiKeyInput, #aiInput, #searchInput, .export-row input, select {
   background: var(--leder);
   color: var(--pergament);
   border: 1px solid var(--leder-hell);
@@ -275,7 +275,34 @@ body {
   color: var(--pergament-dunkel);
   min-width: 44px;
   text-align: center;
+  cursor: pointer;
 }
+
+#searchInput { width: 128px; }
+
+.search-count {
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--pergament-dunkel);
+  min-width: 30px;
+  text-align: center;
+}
+
+.thumb.dragging {
+  opacity: .45;
+  border-style: dashed;
+  border-color: var(--gold);
+}
+
+.thumb.drop-target {
+  border-style: dashed;
+  border-color: var(--gold);
+  box-shadow: 0 0 0 1px var(--gold);
+}
+
+.export-row { display: flex; gap: 18px; margin-bottom: 4px; }
+.export-row label { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.export-row input { width: 78px; }
 
 /* ---------- Die Werkbank: das Blatt leuchtet ---------- */
 

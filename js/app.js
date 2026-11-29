@@ -27,8 +27,51 @@ const state = {
   rendering: false,
   dirty: false,
   sel: null,
+  search: null,    // { query, matches: [{page,x,y,w,h}], current }
   textItems: {},   // pro Seite: Textzeilen aus dem Original (für Klick-auf-Text-Bearbeitung)
 };
+
+let dragThumb = null; // Seitenbild, das gerade per Drag & Drop sortiert wird
+
+/* ---------- Undo / Redo (Snapshots aller Annotationen) ---------- */
+
+const history = { stack: [], pos: -1 };
+
+function snap() {
+  return JSON.stringify(state.pageAnnotations);
+}
+
+function resetHistory() {
+  history.stack = [snap()];
+  history.pos = 0;
+}
+
+function pushHistory() {
+  history.stack = history.stack.slice(0, history.pos + 1);
+  history.stack.push(snap());
+  if (history.stack.length > 60) history.stack.shift();
+  history.pos = history.stack.length - 1;
+}
+
+function applySnapshot(json) {
+  state.pageAnnotations = JSON.parse(json);
+  setSelection(null);
+  redrawAllOverlays();
+  state.pageAnnotations.forEach((_, i) => updateThumbBadge(i));
+  state.dirty = true;
+}
+
+function undo() {
+  if (!state.bytes || history.pos <= 0) { toastInfo("Nichts rückgängig zu tun."); return; }
+  history.pos--;
+  applySnapshot(history.stack[history.pos]);
+}
+
+function redo() {
+  if (!state.bytes || history.pos >= history.stack.length - 1) { toastInfo("Nichts wiederherzustellen."); return; }
+  history.pos++;
+  applySnapshot(history.stack[history.pos]);
+}
 
 /* ---------- DOM ---------- */
 
@@ -92,6 +135,9 @@ async function loadDocument() {
     );
   }
   state.dirty = false;
+  state.search = null;
+  updateSearchUI();
+  resetHistory();
   await renderAll();
   await renderThumbs();
 }
@@ -192,6 +238,41 @@ function drawAnnotations(pageIndex, overlay, viewport) {
       ctx.textBaseline = "top";
       const lines = a.text.split("\n");
       lines.forEach((line, k) => ctx.fillText(line, x, y + k * a.size * state.scale * 1.25));
+    } else if (a.type === "rect" || a.type === "ellipse") {
+      const [x, yTop] = viewport.convertToViewportPoint(a.x, a.y + a.h);
+      ctx.strokeStyle = a.color;
+      ctx.lineWidth = (a.lineWidth || 1) * state.scale;
+      if (a.type === "rect") {
+        ctx.strokeRect(x, yTop, a.w * state.scale, a.h * state.scale);
+      } else {
+        ctx.beginPath();
+        ctx.ellipse(
+          x + (a.w * state.scale) / 2, yTop + (a.h * state.scale) / 2,
+          Math.abs(a.w * state.scale) / 2, Math.abs(a.h * state.scale) / 2,
+          0, 0, Math.PI * 2
+        );
+        ctx.stroke();
+      }
+    } else if (a.type === "line" || a.type === "arrow") {
+      const [x1, y1] = viewport.convertToViewportPoint(a.x1, a.y1);
+      const [x2, y2] = viewport.convertToViewportPoint(a.x2, a.y2);
+      ctx.strokeStyle = a.color;
+      ctx.lineWidth = (a.lineWidth || 1) * state.scale;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      if (a.type === "arrow") {
+        const ang = Math.atan2(y2 - y1, x2 - x1);
+        const len = Math.max(9, (a.lineWidth || 1) * state.scale * 3.2);
+        ctx.beginPath();
+        ctx.moveTo(x2, y2);
+        ctx.lineTo(x2 - len * Math.cos(ang - 0.42), y2 - len * Math.sin(ang - 0.42));
+        ctx.moveTo(x2, y2);
+        ctx.lineTo(x2 - len * Math.cos(ang + 0.42), y2 - len * Math.sin(ang + 0.42));
+        ctx.stroke();
+      }
     } else if (a.type === "image") {
       const [x, yTop] = viewport.convertToViewportPoint(a.x, a.y + a.h);
       const img = new Image();
@@ -199,6 +280,22 @@ function drawAnnotations(pageIndex, overlay, viewport) {
         ctx.drawImage(img, x, yTop, a.w * state.scale, a.h * state.scale);
       };
       img.src = a.dataUrl;
+    }
+  }
+
+  const s = state.search;
+  if (s && s.matches.length) {
+    for (let k = 0; k < s.matches.length; k++) {
+      const m = s.matches[k];
+      if (m.page !== pageIndex) continue;
+      const [x, yTop] = viewport.convertToViewportPoint(m.x, m.y + m.h);
+      ctx.fillStyle = k === s.current ? "#D9A72673" : "#D9A72638";
+      ctx.fillRect(x, yTop, m.w * state.scale, m.h * state.scale);
+      if (k === s.current) {
+        ctx.strokeStyle = "#A67C1A";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x, yTop, m.w * state.scale, m.h * state.scale);
+      }
     }
   }
 }
@@ -222,6 +319,8 @@ function bboxOfAnnotation(a, viewport, scale) {
     const w = Math.max(...lines.map((l) => l.length)) * a.size * 0.62;
     const h = lines.length * a.size * 1.25;
     corners = [[a.x, a.y], [a.x + w, a.y], [a.x, a.y - h], [a.x + w, a.y - h]];
+  } else if (a.type === "line" || a.type === "arrow") {
+    corners = [[a.x1, a.y1], [a.x2, a.y2]];
   } else {
     corners = [[a.x, a.y], [a.x + a.w, a.y], [a.x, a.y + a.h], [a.x + a.w, a.y + a.h]];
   }
@@ -248,6 +347,9 @@ function hitTestAnnotation(pageIndex, viewport, scale, px, py) {
 function moveAnnotation(a, dx, dy) {
   if (a.type === "draw") {
     a.points = a.points.map((p) => [p[0] + dx, p[1] + dy]);
+  } else if (a.type === "line" || a.type === "arrow") {
+    a.x1 += dx; a.y1 += dy;
+    a.x2 += dx; a.y2 += dy;
   } else {
     a.x += dx;
     a.y += dy;
@@ -273,6 +375,10 @@ function drawSelection(overlay, viewport, scale, pageIndex) {
   ctx.lineWidth = 1.5;
   ctx.strokeRect(b.x - 4, b.y - 4, b.w + 8, b.h + 8);
   ctx.restore();
+}
+
+function shapeLineWidth() {
+  return Math.max(1, state.size * 0.2);
 }
 
 function attachOverlayHandlers(overlay, pageIndex, page, viewport, scale) {
@@ -303,7 +409,7 @@ function attachOverlayHandlers(overlay, pageIndex, page, viewport, scale) {
       else openSignatureModal(() => placeSignature(overlay, p, pageIndex, viewport));
       return;
     }
-    if (state.tool === "draw" || state.tool === "highlight" || state.tool === "whiteout") {
+    if (["draw", "highlight", "whiteout", "rect", "ellipse", "line", "arrow"].includes(state.tool)) {
       drag = { mode: state.tool, start: p };
       currentPoints = [p];
       return;
@@ -345,13 +451,50 @@ function attachOverlayHandlers(overlay, pageIndex, page, viewport, scale) {
       const a2 = viewport.convertToPdfPoint(p.x, p.y);
       moveAnnotation(state.pageAnnotations[pageIndex][drag.idx], a2[0] - a1[0], a2[1] - a1[1]);
       drag.start = p;
+      drag.moved = true;
       redraw();
       state.dirty = true;
-    } else {
+    } else if (drag.mode === "highlight" || drag.mode === "whiteout") {
       redraw();
       const ctx = getOverlayCtx(overlay);
       ctx.fillStyle = drag.mode === "highlight" ? state.color + "59" : "#ffffffcc";
       ctx.fillRect(Math.min(drag.start.x, p.x), Math.min(drag.start.y, p.y), Math.abs(p.x - drag.start.x), Math.abs(p.y - drag.start.y));
+    } else if (drag.mode === "rect" || drag.mode === "ellipse") {
+      redraw();
+      const ctx = getOverlayCtx(overlay);
+      const x = Math.min(drag.start.x, p.x);
+      const y = Math.min(drag.start.y, p.y);
+      const w = Math.abs(p.x - drag.start.x);
+      const h = Math.abs(p.y - drag.start.y);
+      ctx.strokeStyle = state.color;
+      ctx.lineWidth = shapeLineWidth() * scale;
+      if (drag.mode === "rect") {
+        ctx.strokeRect(x, y, w, h);
+      } else {
+        ctx.beginPath();
+        ctx.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    } else if (drag.mode === "line" || drag.mode === "arrow") {
+      redraw();
+      const ctx = getOverlayCtx(overlay);
+      ctx.strokeStyle = state.color;
+      ctx.lineWidth = shapeLineWidth() * scale;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(drag.start.x, drag.start.y);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+      if (drag.mode === "arrow") {
+        const ang = Math.atan2(p.y - drag.start.y, p.x - drag.start.x);
+        const len = Math.max(9, shapeLineWidth() * scale * 3.2);
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(p.x - len * Math.cos(ang - 0.42), p.y - len * Math.sin(ang - 0.42));
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(p.x - len * Math.cos(ang + 0.42), p.y - len * Math.sin(ang + 0.42));
+        ctx.stroke();
+      }
     }
   });
 
@@ -360,6 +503,11 @@ function attachOverlayHandlers(overlay, pageIndex, page, viewport, scale) {
     const d = drag;
     drag = null;
     const p = overlayPos(overlay, e);
+
+    if (d.mode === "move") {
+      if (d.moved) pushHistory();
+      return;
+    }
 
     if (d.mode === "draw") {
       if (currentPoints.length >= 2) {
@@ -371,6 +519,7 @@ function attachOverlayHandlers(overlay, pageIndex, page, viewport, scale) {
           width: state.size * 0.4,
         });
         setSelection({ page: pageIndex, idx: state.pageAnnotations[pageIndex].length - 1 });
+        pushHistory();
       }
       currentPoints = [];
     } else if (d.mode === "highlight" || d.mode === "whiteout") {
@@ -388,6 +537,37 @@ function attachOverlayHandlers(overlay, pageIndex, page, viewport, scale) {
           color: state.color,
         });
         setSelection({ page: pageIndex, idx: state.pageAnnotations[pageIndex].length - 1 });
+        pushHistory();
+      }
+    } else if (d.mode === "rect" || d.mode === "ellipse") {
+      const x = Math.min(d.start.x, p.x);
+      const y = Math.min(d.start.y, p.y);
+      const w = Math.abs(p.x - d.start.x);
+      const h = Math.abs(p.y - d.start.y);
+      if (w > 3 && h > 3) {
+        const [x1, y1] = viewport.convertToPdfPoint(x, y + h);
+        const [x2, y2] = viewport.convertToPdfPoint(x + w, y);
+        state.pageAnnotations[pageIndex].push({
+          type: d.mode,
+          x: x1, y: y1, w: x2 - x1, h: y2 - y1,
+          color: state.color,
+          lineWidth: shapeLineWidth(),
+        });
+        setSelection({ page: pageIndex, idx: state.pageAnnotations[pageIndex].length - 1 });
+        pushHistory();
+      }
+    } else if (d.mode === "line" || d.mode === "arrow") {
+      if (Math.hypot(p.x - d.start.x, p.y - d.start.y) > 6) {
+        const [x1, y1] = viewport.convertToPdfPoint(d.start.x, d.start.y);
+        const [x2, y2] = viewport.convertToPdfPoint(p.x, p.y);
+        state.pageAnnotations[pageIndex].push({
+          type: d.mode,
+          x1, y1, x2, y2,
+          color: state.color,
+          lineWidth: shapeLineWidth(),
+        });
+        setSelection({ page: pageIndex, idx: state.pageAnnotations[pageIndex].length - 1 });
+        pushHistory();
       }
     } else {
       return;
@@ -461,6 +641,7 @@ async function openTextAt(overlay, p, pageIndex, viewport, scale) {
 
   if (hit) {
     const anns = state.pageAnnotations[pageIndex];
+    const pre = JSON.stringify(anns);
     anns.unshift({
       type: "whiteout",
       x: hit.x - 1, y: hit.y - hit.fs * 0.3,
@@ -478,13 +659,17 @@ async function openTextAt(overlay, p, pageIndex, viewport, scale) {
     updateThumbBadge(pageIndex);
     drawAnnotations(pageIndex, overlay, viewport);
     const a = anns[anns.length - 1];
-    openTextInput(overlay, p, pageIndex, viewport, scale, a, anns.length - 1);
+    openTextInput(overlay, p, pageIndex, viewport, scale, a, anns.length - 1, () => {
+      state.pageAnnotations[pageIndex] = JSON.parse(pre);
+      redrawOverlay(pageIndex);
+      updateThumbBadge(pageIndex);
+    });
   } else {
     openTextInput(overlay, p, pageIndex, viewport, scale);
   }
 }
 
-function openTextInput(overlay, p, pageIndex, viewport, scale, existing = null, existingIdx = -1) {
+function openTextInput(overlay, p, pageIndex, viewport, scale, existing = null, existingIdx = -1, onCancel = null) {
   if (overlay.parentElement.querySelector(".text-input-float")) return;
   const input = document.createElement("textarea");
   input.className = "text-input-float";
@@ -530,11 +715,13 @@ function openTextInput(overlay, p, pageIndex, viewport, scale, existing = null, 
     drawSelection(overlay, viewport, scale, pageIndex);
     updateThumbBadge(pageIndex);
     state.dirty = true;
+    pushHistory();
   };
 
   const cancel = () => {
     done = true;
     input.remove();
+    if (onCancel) onCancel();
   };
 
   input.addEventListener("keydown", (e) => {
@@ -577,6 +764,7 @@ function placeImage(overlay, p, pageIndex, viewport) {
     drawAnnotations(pageIndex, overlay, viewport);
     updateThumbBadge(pageIndex);
     state.dirty = true;
+    pushHistory();
   };
   img.src = state.pendingImage;
 }
@@ -653,6 +841,7 @@ function placeSignature(overlay, p, pageIndex, viewport) {
     drawAnnotations(pageIndex, overlay, viewport);
     updateThumbBadge(pageIndex);
     state.dirty = true;
+    pushHistory();
   };
   img.src = state.signatureDataUrl;
 }
@@ -702,6 +891,44 @@ async function savePdf() {
             x: a.x, y: a.y, width: a.w, height: a.h,
             color: rgb(1, 1, 1), opacity: 1,
           });
+        } else if (a.type === "rect") {
+          page.drawRectangle({
+            x: a.x, y: a.y, width: a.w, height: a.h,
+            borderColor: hexToRgb(a.color),
+            borderWidth: a.lineWidth || 1,
+          });
+        } else if (a.type === "ellipse") {
+          page.drawEllipse({
+            x: a.x + a.w / 2, y: a.y + a.h / 2,
+            xScale: a.w / 2, yScale: a.h / 2,
+            borderColor: hexToRgb(a.color),
+            borderWidth: a.lineWidth || 1,
+          });
+        } else if (a.type === "line") {
+          page.drawLine({
+            start: { x: a.x1, y: a.y1 }, end: { x: a.x2, y: a.y2 },
+            thickness: a.lineWidth || 1,
+            color: hexToRgb(a.color),
+            lineCap: 1,
+          });
+        } else if (a.type === "arrow") {
+          const ang = Math.atan2(a.y2 - a.y1, a.x2 - a.x1);
+          const len = Math.max(9, (a.lineWidth || 1) * 3.2);
+          page.drawLine({
+            start: { x: a.x1, y: a.y1 }, end: { x: a.x2, y: a.y2 },
+            thickness: a.lineWidth || 1,
+            color: hexToRgb(a.color),
+            lineCap: 1,
+          });
+          for (const s of [-0.42, 0.42]) {
+            page.drawLine({
+              start: { x: a.x2, y: a.y2 },
+              end: { x: a.x2 - len * Math.cos(ang + s), y: a.y2 - len * Math.sin(ang + s) },
+              thickness: a.lineWidth || 1,
+              color: hexToRgb(a.color),
+              lineCap: 1,
+            });
+          }
         } else if (a.type === "image") {
           const b64 = a.dataUrl.split(",")[1];
           const imgBytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
@@ -795,6 +1022,11 @@ async function rebuildPdf(op) {
       const page = src.getPage(op.index);
       const current = page.getRotation().angle || 0;
       page.setRotation(degrees((current + op.delta + 360) % 360));
+    } else if (op.kind === "duplicate") {
+      indices = indices.slice();
+      indices.splice(op.index + 1, 0, op.index);
+    } else if (op.kind === "reorder") {
+      indices = op.order;
     }
 
     if (op.kind === "merge") {
@@ -802,6 +1034,12 @@ async function rebuildPdf(op) {
         const other = await PDFDocument.load(bytes, { ignoreEncryption: true });
         const mergedPages = await copied.copyPages(other, other.getPageIndices());
         mergedPages.forEach((p) => copied.addPage(p));
+      }
+    } else if (op.kind === "insertBlank") {
+      const copiedPages = await copied.copyPages(src, indices);
+      for (let i = 0; i < copiedPages.length; i++) {
+        copied.addPage(copiedPages[i]);
+        if (i === op.index) copied.addPage([595.28, 841.89]);
       }
     } else {
       const copiedPages = await copied.copyPages(src, indices);
@@ -819,6 +1057,12 @@ async function rebuildPdf(op) {
       [ann[i], ann[j]] = [ann[j], ann[i]];
     } else if (op.kind === "merge") {
       while (ann.length < copied.getPageCount()) ann.push([]);
+    } else if (op.kind === "insertBlank") {
+      ann.splice(op.index + 1, 0, []);
+    } else if (op.kind === "duplicate") {
+      ann.splice(op.index + 1, 0, JSON.parse(JSON.stringify(ann[op.index] || [])));
+    } else if (op.kind === "reorder") {
+      state.pageAnnotations = op.order.map((i) => ann[i] || []);
     }
     state.extractedText = null;
     state.extractionPromise = null;
@@ -865,9 +1109,48 @@ async function renderThumbs() {
     wrap.addEventListener("click", () => {
       state.currentPage = i;
       scrollToPage(i);
-      document.querySelectorAll(".thumb").forEach((t) =>
-        t.classList.toggle("active", +t.dataset.pageIndex === i));
+      markActiveThumb();
     });
+
+    wrap.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      const startX = e.clientX;
+      const startY = e.clientY;
+      let active = false;
+
+      const onMove = (ev) => {
+        if (!active && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 8) return;
+        active = true;
+        dragThumb = i;
+        wrap.classList.add("dragging");
+        const over = document.elementFromPoint(ev.clientX, ev.clientY);
+        const t = over && over.closest ? over.closest(".thumb") : null;
+        thumbList.querySelectorAll(".thumb").forEach((el) =>
+          el.classList.toggle("drop-target", !!t && el === t && +el.dataset.pageIndex !== i));
+      };
+
+      const onUp = (ev) => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        wrap.classList.remove("dragging");
+        thumbList.querySelectorAll(".thumb").forEach((el) => el.classList.remove("drop-target"));
+        if (!active) { dragThumb = null; return; }
+        const over = document.elementFromPoint(ev.clientX, ev.clientY);
+        const t = over && over.closest ? over.closest(".thumb") : null;
+        dragThumb = null;
+        const target = t ? +t.dataset.pageIndex : null;
+        if (target === null || target === i) return;
+        const n = state.pdfDoc.numPages;
+        const order = Array.from({ length: n }, (_, k) => k);
+        order.splice(target, 0, order.splice(i, 1)[0]);
+        state.currentPage = target;
+        rebuildPdf({ kind: "reorder", order });
+      };
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    });
+
     thumbList.appendChild(wrap);
   }
 }
@@ -931,10 +1214,26 @@ $("btnZoomIn").addEventListener("click", () => zoom(0.2));
 $("btnZoomOut").addEventListener("click", () => zoom(-0.2));
 
 function zoom(delta) {
+  zoomTo(state.scale + delta);
+}
+
+function zoomTo(f) {
   if (!state.pdfDoc) return;
-  state.scale = Math.min(3, Math.max(0.4, state.scale + delta));
+  state.scale = Math.min(3, Math.max(0.4, f));
   renderAll();
 }
+
+async function fitWidth() {
+  if (!state.pdfDoc) return;
+  const page = await state.pdfDoc.getPage(state.currentPage + 1);
+  const base = page.getViewport({ scale: 1 }).width;
+  const wrap = document.querySelector(".viewer-wrap");
+  zoomTo((wrap.clientWidth - 64) / base);
+}
+
+$("btnFitWidth").addEventListener("click", fitWidth);
+$("zoomLabel").addEventListener("click", () => zoomTo(1));
+$("zoomLabel").title = "Klick: 100 %";
 
 function updateZoomLabel() {
   $("zoomLabel").textContent = Math.round(state.scale * 100) + " %";
@@ -942,8 +1241,15 @@ function updateZoomLabel() {
 
 document.addEventListener("keydown", (e) => {
   if (e.target.matches("input, textarea, select")) return;
-  const map = { "1": "select", "2": "text", "3": "draw", "4": "highlight", "5": "whiteout", "6": "image", "7": "signature" };
-  if (map[e.key]) setTool(map[e.key]);
+  const map = {
+    "1": "select", "2": "text", "3": "draw", "4": "highlight", "5": "whiteout",
+    "6": "rect", "7": "line", "8": "arrow", "9": "ellipse", "0": "image",
+    "u": "signature", "U": "signature",
+  };
+  if (map[e.key]) {
+    if (map[e.key] === "signature" && !state.signatureDataUrl) openSignatureModal();
+    else setTool(map[e.key]);
+  }
   if (e.key === "Escape") setTool("select");
   if ((e.key === "Delete" || e.key === "Backspace") && state.sel) {
     e.preventDefault();
@@ -954,11 +1260,25 @@ document.addEventListener("keydown", (e) => {
       redrawOverlay(page);
       updateThumbBadge(page);
       state.dirty = true;
+      pushHistory();
     }
   }
-  if ((e.ctrlKey || e.metaKey) && e.key === "s") {
+  const mod = e.ctrlKey || e.metaKey;
+  if (mod && e.key.toLowerCase() === "s") {
     e.preventDefault();
     savePdf();
+  }
+  if (mod && e.key.toLowerCase() === "z") {
+    e.preventDefault();
+    if (e.shiftKey) redo(); else undo();
+  }
+  if (mod && e.key.toLowerCase() === "y") {
+    e.preventDefault();
+    redo();
+  }
+  if (mod && e.key.toLowerCase() === "f") {
+    e.preventDefault();
+    openSearch();
   }
 });
 
@@ -973,19 +1293,8 @@ $("btnMerge").addEventListener("click", () => {
   if (!state.bytes) { alert("Bitte zuerst eine PDF öffnen."); return; }
   mergeInput.click();
 });
-$("btnUndo").addEventListener("click", () => {
-  const anns = state.pageAnnotations[state.currentPage];
-  if (anns && anns.length) {
-    anns.pop();
-    if (state.sel && state.sel.page === state.currentPage && state.sel.idx >= anns.length) {
-      setSelection(null);
-    }
-    redrawOverlay(state.currentPage);
-    updateThumbBadge(state.currentPage);
-  } else {
-    alert("Keine weiteren Bearbeitungen auf dieser Seite.");
-  }
-});
+$("btnUndo").addEventListener("click", undo);
+$("btnRedo").addEventListener("click", redo);
 
 async function newBlankPdf() {
   loading.classList.remove("hidden");
@@ -1028,6 +1337,114 @@ async function redrawOverlay(pageIndex, overlay) {
   drawSelection(overlay, viewport, state.scale, pageIndex);
 }
 
+function redrawAllOverlays() {
+  if (!state.pdfDoc) return;
+  viewer.querySelectorAll(".page-wrap").forEach((wrap) => {
+    redrawOverlay(+wrap.dataset.pageIndex);
+  });
+}
+
+function markActiveThumb() {
+  document.querySelectorAll(".thumb").forEach((t) =>
+    t.classList.toggle("active", +t.dataset.pageIndex === state.currentPage));
+}
+
+/* ---------- Dokument-Suche (Strg + F) ---------- */
+
+function openSearch() {
+  const input = $("searchInput");
+  input.focus();
+  input.select();
+}
+
+function clearSearch() {
+  state.search = null;
+  $("searchInput").value = "";
+  updateSearchUI();
+  redrawAllOverlays();
+}
+
+function updateSearchUI() {
+  const s = state.search;
+  const el = $("searchCount");
+  if (!el) return;
+  el.textContent = s && s.query
+    ? (s.matches.length ? `${Math.min(s.current + 1, s.matches.length)}/${s.matches.length}` : "0")
+    : "";
+}
+
+function searchStep(dir) {
+  const s = state.search;
+  if (!s || !s.matches.length) return;
+  s.current = (s.current + dir + s.matches.length) % s.matches.length;
+  updateSearchUI();
+  redrawAllOverlays();
+  const target = s.matches[s.current].page;
+  state.currentPage = target;
+  scrollToPage(target);
+  markActiveThumb();
+}
+
+let searchToken = 0;
+
+async function runSearch(q) {
+  const token = ++searchToken;
+  if (!q || !state.pdfDoc) {
+    state.search = null;
+    updateSearchUI();
+    redrawAllOverlays();
+    return;
+  }
+  const needle = q.toLowerCase();
+  const matches = [];
+  for (let i = 0; i < state.pdfDoc.numPages; i++) {
+    const page = await state.pdfDoc.getPage(i + 1);
+    const content = await page.getTextContent();
+    for (const it of content.items) {
+      if (!it.str || !it.width) continue;
+      const hay = it.str.toLowerCase();
+      let from = hay.indexOf(needle);
+      while (from !== -1) {
+        matches.push({
+          page: i,
+          x: it.transform[4] + it.width * (from / it.str.length),
+          y: it.transform[5] - it.height * 0.22,
+          w: it.width * (q.length / it.str.length),
+          h: it.height * 1.35,
+        });
+        from = hay.indexOf(needle, from + q.length);
+      }
+    }
+    if (token !== searchToken) return;
+  }
+  state.search = { query: q, matches, current: matches.length ? 0 : -1 };
+  updateSearchUI();
+  redrawAllOverlays();
+  if (matches.length) {
+    state.currentPage = matches[0].page;
+    scrollToPage(matches[0].page);
+    markActiveThumb();
+  }
+}
+
+$("searchInput").addEventListener("input", (e) => {
+  const input = e.target;
+  clearTimeout(input._t);
+  input._t = setTimeout(() => runSearch(input.value.trim()), 280);
+});
+$("searchInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    searchStep(e.shiftKey ? -1 : 1);
+  }
+  if (e.key === "Escape") {
+    clearSearch();
+    e.target.blur();
+  }
+});
+$("btnSearchPrev").addEventListener("click", () => searchStep(-1));
+$("btnSearchNext").addEventListener("click", () => searchStep(1));
+
 $("btnPageDelete").addEventListener("click", () => {
   if (!state.pdfDoc) return;
   if (state.pdfDoc.numPages <= 1) { alert("Die letzte Seite kann nicht gelöscht werden."); return; }
@@ -1049,6 +1466,51 @@ $("btnPageDown").addEventListener("click", () => {
     rebuildPdf({ kind: "move", index: state.currentPage, dir: 1 }).then(() => { state.currentPage = target; });
   }
 });
+$("btnPageDup").addEventListener("click", () => {
+  if (state.pdfDoc) rebuildPdf({ kind: "duplicate", index: state.currentPage });
+});
+$("btnPageBlank").addEventListener("click", () => {
+  if (state.pdfDoc) rebuildPdf({ kind: "insertBlank", index: state.currentPage });
+});
+
+/* ---------- Seitenbereich exportieren ---------- */
+
+$("btnPageExport").addEventListener("click", () => {
+  if (!state.pdfDoc) return;
+  $("exportFrom").value = 1;
+  $("exportTo").value = state.pdfDoc.numPages;
+  $("exportModal").classList.remove("hidden");
+  $("exportFrom").focus();
+  $("exportFrom").select();
+});
+$("btnExportCancel").addEventListener("click", () => $("exportModal").classList.add("hidden"));
+$("btnExportOk").addEventListener("click", exportPages);
+$("exportModal").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); exportPages(); }
+  if (e.key === "Escape") $("exportModal").classList.add("hidden");
+});
+
+async function exportPages() {
+  const total = state.pdfDoc.numPages;
+  const from = Math.max(1, Math.min(total, +$("exportFrom").value || 1));
+  const to = Math.max(from, Math.min(total, +$("exportTo").value || from));
+  $("exportModal").classList.add("hidden");
+  loading.classList.remove("hidden");
+  try {
+    const src = await PDFDocument.load(state.bytes, { ignoreEncryption: true });
+    const out = await PDFDocument.create();
+    const range = Array.from({ length: to - from + 1 }, (_, k) => from - 1 + k);
+    const pages = await out.copyPages(src, range);
+    pages.forEach((p) => out.addPage(p));
+    downloadBytes(await out.save(), suggestFilename(`seite-${from}-${to}`));
+    showSaveStamp();
+  } catch (err) {
+    console.error(err);
+    alert("Export fehlgeschlagen: " + err.message);
+  } finally {
+    loading.classList.add("hidden");
+  }
+}
 
 mergeInput.addEventListener("change", async () => {
   const files = Array.from(mergeInput.files).map((f) => f.arrayBuffer());
@@ -1062,6 +1524,7 @@ mergeInput.addEventListener("change", async () => {
 
 ["dragenter", "dragover"].forEach((ev) =>
   window.addEventListener(ev, (e) => {
+    if (dragThumb !== null) return;
     e.preventDefault();
     dropZone.classList.toggle("dragover", true);
   }));
@@ -1072,6 +1535,7 @@ mergeInput.addEventListener("change", async () => {
     dropZone.classList.remove("dragover");
   }));
 window.addEventListener("drop", (e) => {
+  if (dragThumb !== null) { e.preventDefault(); return; }
   const file = e.dataTransfer.files && e.dataTransfer.files[0];
   if (file) openFile(file);
 });

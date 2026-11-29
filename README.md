@@ -8,13 +8,18 @@ Läuft **komplett lokal im Browser**: Deine PDFs werden nie hochgeladen. Kein Se
 
 | Bereich | Funktionen |
 |---|---|
-| **Ansehen** | Kontinuierlicher Scroll, Zoom (40–300 %), Seiten-Thumbnails |
-| **Bearbeiten** | ✍️ Text einfügen · ✏️ Freihand zeichnen · 🖍️ Markieren · ⬜ Schwärzen/Abdecken · 🖼️ Bilder einfügen · 🖋️ Unterschrift zeichnen & platzieren |
-| **Seiten** | Drehen, löschen, nach oben/unten verschieben |
-| **Dokumente** | Mehrere PDFs zusammenführen |
+| **Ansehen** | Kontinuierlicher Scroll, Zoom (40–300 %, Strg+Mausrad), auf Seitenbreite einpassen, Seiten-Thumbnails |
+| **Text** | Bestehenden Text durch Klick übernehmen und überarbeiten, neuen Text einfügen (Mehrzeilig) |
+| **Markieren & Abdecken** | Textmarker, weiße Abdeckung (Schwärzen visuell) |
+| **Zeichnen** | Freihand, Rechteck, Linie, Pfeil, Ellipse – mit Farb- und Strichstärkewahl |
+| **Bilder & Unterschrift** | PNG/JPEG einfügen, Unterschrift zeichnen und platzieren |
+| **Seiten** | Drehen, löschen, verschieben, duplizieren, Leerseite einfügen, per Drag & Drop sortieren, Seitenbereich als neue PDF exportieren |
+| **Dokumente** | Mehrere PDFs zusammenführen, neues leeres Dokument anlegen |
+| **Suche** | Volltextsuche mit Treffernavigation (Strg + F) |
+| **Wiederholen/Rückgängig** | Undo/Redo über alle Bearbeitungsschritte (Strg + Z / Strg + Y) |
 | **KI (optional)** | Mit dem Dokument chatten & zusammenfassen lassen – via Mistral AI |
 
-Tastenkürzel: `1–7` Werkzeug wählen · `Esc` Auswahlwerkzeug · `Strg/Cmd + S` Speichern · `Enter` Text bestätigen · `Shift+Enter` Zeilenumbruch im Textfeld.
+Tastenkürzel: `1–9`, `0`, `U` Werkzeug wählen · `Esc` Auswahlwerkzeug · `Strg/Cmd + S` Speichern · `Strg/Cmd + F` Suchen · `Strg/Cmd + Z` Rückgängig · `Strg/Cmd + Y` Wiederholen · `Entf` Auswahl löschen · `Enter` Text bestätigen · `Shift+Enter` Zeilenumbruch im Textfeld.
 
 ## Lokal starten
 
