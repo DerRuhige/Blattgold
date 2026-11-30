@@ -227,14 +227,10 @@ function drawAnnotations(pageIndex, overlay, viewport) {
       const [x, yTop] = viewport.convertToViewportPoint(a.x, a.y + a.h);
       ctx.fillStyle = a.type === "highlight" ? a.color + "59" : "#ffffff";
       ctx.fillRect(x, yTop, a.w * state.scale, a.h * state.scale);
-      if (a.type === "whiteout") {
-        ctx.strokeStyle = "#cccccc88";
-        ctx.strokeRect(x, yTop, a.w * state.scale, a.h * state.scale);
-      }
     } else if (a.type === "text") {
       const [x, y] = viewport.convertToViewportPoint(a.x, a.y);
       ctx.fillStyle = a.color;
-      ctx.font = `${a.size * state.scale}px Arial, Helvetica, sans-serif`;
+      ctx.font = fontFor(a, state.scale);
       ctx.textBaseline = "top";
       const lines = a.text.split("\n");
       lines.forEach((line, k) => ctx.fillText(line, x, y + k * a.size * state.scale * 1.25));
@@ -379,6 +375,48 @@ function drawSelection(overlay, viewport, scale, pageIndex) {
 
 function shapeLineWidth() {
   return Math.max(1, state.size * 0.2);
+}
+
+/* Schriftfamilie des Originals übernehmen (pdf.js meldet serif/sans-serif/monospace) */
+function familyStack(family) {
+  if (family === "serif") return "Georgia, 'Times New Roman', serif";
+  if (family === "mono") return "'Courier New', monospace";
+  return "Arial, Helvetica, sans-serif";
+}
+
+function isBold(a) {
+  return a.bold !== undefined ? a.bold : !a.family;
+}
+
+function fontFor(a, scale) {
+  return `${isBold(a) ? "bold " : ""}${a.size * scale}px ${familyStack(a.family)}`;
+}
+
+/* Hintergrundfarbe neben der Textzeile abtasten, damit die Abdeckung unsichtbar ist */
+function sampleBackground(overlay, hit, viewport) {
+  try {
+    const canvas = overlay.parentElement.querySelector("canvas");
+    if (!canvas) return "#ffffff";
+    const dpr = canvas.width / viewport.width;
+    const ctx = canvas.getContext("2d");
+    const pts = [
+      [hit.x - 4, hit.y + hit.fs * 0.35],
+      [hit.x + hit.w + 4, hit.y + hit.fs * 0.35],
+    ];
+    let r = 0, g = 0, b = 0;
+    for (const [px, py] of pts) {
+      const [vx, vy] = viewport.convertToViewportPoint(px, py);
+      const sx = Math.max(0, Math.min(canvas.width - 1, Math.round(vx * dpr)));
+      const sy = Math.max(0, Math.min(canvas.height - 1, Math.round(vy * dpr)));
+      const d = ctx.getImageData(sx, sy, 1, 1).data;
+      r += d[0]; g += d[1]; b += d[2];
+    }
+    const n = pts.length;
+    const hex = (v) => Math.round(v / n).toString(16).padStart(2, "0");
+    return "#" + hex(r) + hex(g) + hex(b);
+  } catch {
+    return "#ffffff";
+  }
 }
 
 function attachOverlayHandlers(overlay, pageIndex, page, viewport, scale) {
@@ -598,6 +636,8 @@ async function getTextItems(pageIndex) {
   if (state.textItems[pageIndex]) return state.textItems[pageIndex];
   const page = await state.pdfDoc.getPage(pageIndex + 1);
   const content = await page.getTextContent();
+  const styles = content.styles || {};
+  const normFamily = (ff) => (ff === "serif" ? "serif" : ff === "monospace" ? "mono" : "sans");
   const lines = [];
   for (const it of content.items) {
     if (!it.str || !it.str.trim()) continue;
@@ -606,7 +646,7 @@ async function getTextItems(pageIndex) {
     const fs = Math.abs(it.transform[3]) || it.height || 12;
     let line = lines.find((L) => Math.abs(L.f - f) < Math.max(2, fs * 0.4) && Math.abs(L.fs - fs) < fs);
     if (!line) {
-      line = { f, fs, items: [] };
+      line = { f, fs, family: normFamily(styles[it.fontName] && styles[it.fontName].fontFamily), items: [] };
       lines.push(line);
     }
     line.items.push(it);
@@ -620,6 +660,7 @@ async function getTextItems(pageIndex) {
       y: L.f,
       w: last.transform[4] + (last.width || 0) - first.transform[4],
       fs: L.fs,
+      family: L.family,
       text: sorted.map((i) => i.str).join(""),
     };
   }).filter((L) => L.text.trim());
@@ -646,7 +687,7 @@ async function openTextAt(overlay, p, pageIndex, viewport, scale) {
       type: "whiteout",
       x: hit.x - 1, y: hit.y - hit.fs * 0.3,
       w: hit.w + 2, h: hit.fs * 1.3,
-      color: "#ffffff",
+      color: sampleBackground(overlay, hit, viewport),
     });
     anns.push({
       type: "text",
@@ -654,6 +695,8 @@ async function openTextAt(overlay, p, pageIndex, viewport, scale) {
       text: hit.text,
       size: hit.fs,
       color: "#191308",
+      family: hit.family,
+      bold: false,
     });
     state.dirty = true;
     updateThumbBadge(pageIndex);
@@ -687,6 +730,8 @@ function openTextInput(overlay, p, pageIndex, viewport, scale, existing = null, 
   }
   input.style.color = color;
   input.style.fontSize = Math.max(12, size * scale) + "px";
+  input.style.fontFamily = familyStack(existing ? existing.family : "sans");
+  input.style.fontWeight = existing && isBold(existing) ? "600" : "400";
   overlay.parentElement.appendChild(input);
   input.focus();
   if (existing) input.select();
@@ -708,6 +753,8 @@ function openTextInput(overlay, p, pageIndex, viewport, scale, existing = null, 
         text,
         size: state.size,
         color: state.color,
+        family: "sans",
+        bold: false,
       });
       setSelection({ page: pageIndex, idx: state.pageAnnotations[pageIndex].length - 1 });
     }
@@ -853,8 +900,14 @@ async function savePdf() {
   loading.classList.remove("hidden");
   try {
     const pdf = await PDFDocument.load(state.bytes, { ignoreEncryption: true });
-    const font = await pdf.embedFont(StandardFonts.Helvetica);
-    const fontBold = await pdf.embedFont(StandardFonts.HelveticaBold);
+    const fonts = {
+      sans: await pdf.embedFont(StandardFonts.Helvetica),
+      sansBold: await pdf.embedFont(StandardFonts.HelveticaBold),
+      serif: await pdf.embedFont(StandardFonts.TimesRoman),
+      serifBold: await pdf.embedFont(StandardFonts.TimesRomanBold),
+      mono: await pdf.embedFont(StandardFonts.Courier),
+      monoBold: await pdf.embedFont(StandardFonts.CourierBold),
+    };
     const pages = pdf.getPages();
 
     for (let i = 0; i < state.pageAnnotations.length && i < pages.length; i++) {
@@ -867,7 +920,7 @@ async function savePdf() {
               x: a.x,
               y: a.y - a.size - k * a.size * 1.25,
               size: a.size,
-              font: fontBold,
+              font: fonts[`${a.family || "sans"}${isBold(a) ? "Bold" : ""}`],
               color: hexToRgb(a.color),
             });
           });
