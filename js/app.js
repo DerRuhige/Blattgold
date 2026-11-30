@@ -224,16 +224,34 @@ function drawAnnotations(pageIndex, overlay, viewport) {
       for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k][0], pts[k][1]);
       ctx.stroke();
     } else if (a.type === "highlight" || a.type === "whiteout") {
-      const [x, yTop] = viewport.convertToViewportPoint(a.x, a.y + a.h);
-      ctx.fillStyle = a.type === "highlight" ? a.color + "59" : "#ffffff";
-      ctx.fillRect(x, yTop, a.w * state.scale, a.h * state.scale);
+      ctx.fillStyle = a.type === "highlight" ? a.color + "59" : (a.color || "#ffffff");
+      if (a.angle !== undefined) {
+        const [rx, ry] = viewport.convertToViewportPoint(a.x, a.y);
+        ctx.save();
+        ctx.translate(rx, ry);
+        ctx.rotate(-a.angle);
+        ctx.fillRect(0, 0, a.w * state.scale, a.h * state.scale);
+        ctx.restore();
+      } else {
+        const [x, yTop] = viewport.convertToViewportPoint(a.x, a.y + a.h);
+        ctx.fillRect(x, yTop, a.w * state.scale, a.h * state.scale);
+      }
     } else if (a.type === "text") {
-      const [x, y] = viewport.convertToViewportPoint(a.x, a.y);
       ctx.fillStyle = a.color;
       ctx.font = fontFor(a, state.scale);
-      ctx.textBaseline = "top";
-      const lines = a.text.split("\n");
-      lines.forEach((line, k) => ctx.fillText(line, x, y + k * a.size * state.scale * 1.25));
+      if (a.angle !== undefined) {
+        const [bx, by] = viewport.convertToViewportPoint(a.x, a.y);
+        ctx.save();
+        ctx.translate(bx, by);
+        ctx.rotate(-a.angle);
+        ctx.textBaseline = "alphabetic";
+        a.text.split("\n").forEach((line, k) => ctx.fillText(line, 0, k * a.size * state.scale * 1.25));
+        ctx.restore();
+      } else {
+        const [x, y] = viewport.convertToViewportPoint(a.x, a.y);
+        ctx.textBaseline = "top";
+        a.text.split("\n").forEach((line, k) => ctx.fillText(line, x, y + k * a.size * state.scale * 1.25));
+      }
     } else if (a.type === "rect" || a.type === "ellipse") {
       const [x, yTop] = viewport.convertToViewportPoint(a.x, a.y + a.h);
       ctx.strokeStyle = a.color;
@@ -310,6 +328,23 @@ function bboxOfAnnotation(a, viewport, scale) {
   let corners;
   if (a.type === "draw") {
     corners = a.points;
+  } else if (a.angle !== undefined) {
+    const cos = Math.cos(a.angle), sin = Math.sin(a.angle);
+    let w, h;
+    if (a.type === "text") {
+      const ls = a.text.split("\n");
+      w = Math.max(...ls.map((l) => l.length)) * a.size * 0.62;
+      h = ls.length * a.size * 1.25;
+    } else {
+      w = a.w; h = a.h;
+    }
+    const ux = -sin * h, uy = cos * h;
+    corners = [
+      [a.x, a.y],
+      [a.x + cos * w, a.y + sin * w],
+      [a.x + cos * w + ux, a.y + sin * w + uy],
+      [a.x + ux, a.y + uy],
+    ];
   } else if (a.type === "text") {
     const lines = a.text.split("\n");
     const w = Math.max(...lines.map((l) => l.length)) * a.size * 0.62;
@@ -572,7 +607,7 @@ function attachOverlayHandlers(overlay, pageIndex, page, viewport, scale) {
           type: d.mode,
           x: px, y: py,
           w: px2 - px, h: h / scale,
-          color: state.color,
+          color: d.mode === "whiteout" ? "#ffffff" : state.color,
         });
         setSelection({ page: pageIndex, idx: state.pageAnnotations[pageIndex].length - 1 });
         pushHistory();
@@ -638,34 +673,68 @@ async function getTextItems(pageIndex) {
   const content = await page.getTextContent();
   const styles = content.styles || {};
   const normFamily = (ff) => (ff === "serif" ? "serif" : ff === "monospace" ? "mono" : "sans");
-  const lines = [];
+
+  const items = [];
   for (const it of content.items) {
     if (!it.str || !it.str.trim()) continue;
-    const e = it.transform[4];
-    const f = it.transform[5];
-    const fs = Math.abs(it.transform[3]) || it.height || 12;
-    let line = lines.find((L) => Math.abs(L.f - f) < Math.max(2, fs * 0.4) && Math.abs(L.fs - fs) < fs);
+    const [a, b] = it.transform;
+    const fs = Math.hypot(a, b) || Math.abs(it.transform[3]) || it.height || 12;
+    items.push({
+      x: it.transform[4], y: it.transform[5],
+      w: it.width || 0, fs,
+      angle: Math.atan2(b, a),
+      family: normFamily(styles[it.fontName] && styles[it.fontName].fontFamily),
+      str: it.str,
+    });
+  }
+
+  const lines = [];
+  for (const t of items) {
+    const sin = Math.sin(t.angle), cos = Math.cos(t.angle);
+    let line = lines.find((L) => {
+      if (Math.abs(L.angle - t.angle) > 0.06) return false;
+      const dx = t.x - L.x, dy = t.y - L.y;
+      return Math.abs(dx * -sin + dy * cos) < Math.max(2, L.fs * 0.5);
+    });
     if (!line) {
-      line = { f, fs, family: normFamily(styles[it.fontName] && styles[it.fontName].fontFamily), items: [] };
+      line = { x: t.x, y: t.y, fs: t.fs, angle: t.angle, family: t.family, items: [] };
       lines.push(line);
     }
-    line.items.push(it);
+    if (t.fs > line.fs) line.fs = t.fs;
+    line.items.push(t);
   }
-  const result = lines.map((L) => {
-    const sorted = L.items.slice().sort((p, q) => p.transform[4] - q.transform[4]);
-    const first = sorted[0];
-    const last = sorted[sorted.length - 1];
-    return {
-      x: first.transform[4],
-      y: L.f,
-      w: last.transform[4] + (last.width || 0) - first.transform[4],
-      fs: L.fs,
-      family: L.family,
-      text: sorted.map((i) => i.str).join(""),
-    };
-  }).filter((L) => L.text.trim());
-  state.textItems[pageIndex] = result;
-  return result;
+
+  const result = [];
+  for (const L of lines) {
+    const sin = Math.sin(L.angle), cos = Math.cos(L.angle);
+    const along = (t) => (t.x - L.x) * cos + (t.y - L.y) * sin;
+    const sorted = L.items.slice().sort((p, q) => along(p) - along(q));
+    const segs = [];
+    for (const t of sorted) {
+      const start = along(t);
+      const last = segs[segs.length - 1];
+      if (last && start - last.end < Math.max(2 * L.fs, 10)) {
+        last.end = Math.max(last.end, start + t.w);
+        last.items.push(t);
+      } else {
+        segs.push({ start, end: start + t.w, items: [t] });
+      }
+    }
+    for (const seg of segs) {
+      result.push({
+        x: L.x + seg.start * cos,
+        y: L.y + seg.start * sin,
+        w: seg.end - seg.start,
+        fs: L.fs,
+        angle: L.angle,
+        family: L.family,
+        text: seg.items.map((i) => i.str).join(""),
+      });
+    }
+  }
+  const out = result.filter((L) => L.text.trim());
+  state.textItems[pageIndex] = out;
+  return out;
 }
 
 async function openTextAt(overlay, p, pageIndex, viewport, scale) {
@@ -673,9 +742,13 @@ async function openTextAt(overlay, p, pageIndex, viewport, scale) {
   let hit = null;
   try {
     const lines = await getTextItems(pageIndex);
-    hit = lines.find((L) =>
-      px >= L.x - 2 && px <= L.x + L.w + 2 &&
-      py >= L.y - L.fs * 0.35 && py <= L.y + L.fs * 0.9);
+    hit = lines.find((L) => {
+      const cos = Math.cos(L.angle), sin = Math.sin(L.angle);
+      const dx = px - L.x, dy = py - L.y;
+      const along = dx * cos + dy * sin;
+      const perp = dx * -sin + dy * cos;
+      return along >= -2 && along <= L.w + 2 && perp >= -L.fs * 0.35 && perp <= L.fs * 0.9;
+    });
   } catch (err) {
     console.warn("Texterkennung fehlgeschlagen:", err);
   }
@@ -683,20 +756,25 @@ async function openTextAt(overlay, p, pageIndex, viewport, scale) {
   if (hit) {
     const anns = state.pageAnnotations[pageIndex];
     const pre = JSON.stringify(anns);
+    const cos = Math.cos(hit.angle), sin = Math.sin(hit.angle);
+    const ox = hit.x - cos + hit.fs * 0.3 * sin;
+    const oy = hit.y - sin - hit.fs * 0.3 * cos;
     anns.unshift({
       type: "whiteout",
-      x: hit.x - 1, y: hit.y - hit.fs * 0.3,
+      x: ox, y: oy,
       w: hit.w + 2, h: hit.fs * 1.3,
+      angle: hit.angle,
       color: sampleBackground(overlay, hit, viewport),
     });
     anns.push({
       type: "text",
-      x: hit.x, y: hit.y + hit.fs,
+      x: hit.x, y: hit.y,
       text: hit.text,
       size: hit.fs,
       color: "#191308",
       family: hit.family,
       bold: false,
+      angle: hit.angle,
     });
     state.dirty = true;
     updateThumbBadge(pageIndex);
@@ -721,8 +799,9 @@ function openTextInput(overlay, p, pageIndex, viewport, scale, existing = null, 
   const size = existing ? existing.size : state.size;
   if (existing) {
     const [vx, vy] = viewport.convertToViewportPoint(existing.x, existing.y);
+    const lift = existing.angle !== undefined ? existing.size * scale * 0.85 : 0;
     input.style.left = vx + "px";
-    input.style.top = vy + "px";
+    input.style.top = (vy - lift) + "px";
     input.value = existing.text;
   } else {
     input.style.left = p.x + "px";
@@ -914,16 +993,33 @@ async function savePdf() {
       const page = pages[i];
       for (const a of state.pageAnnotations[i]) {
         if (a.type === "text") {
-          const lines = a.text.split("\n");
-          lines.forEach((line, k) => {
-            page.drawText(escapeWinAnsi(line), {
-              x: a.x,
-              y: a.y - a.size - k * a.size * 1.25,
-              size: a.size,
-              font: fonts[`${a.family || "sans"}${isBold(a) ? "Bold" : ""}`],
-              color: hexToRgb(a.color),
+          const font = fonts[`${a.family || "sans"}${isBold(a) ? "Bold" : ""}`];
+          const color = hexToRgb(a.color);
+          if (a.angle !== undefined) {
+            const rot = degrees((a.angle * 180) / Math.PI);
+            const sin = Math.sin(a.angle), cos = Math.cos(a.angle);
+            a.text.split("\n").forEach((line, k) => {
+              const off = -k * a.size * 1.25;
+              page.drawText(escapeWinAnsi(line), {
+                x: a.x + off * -sin,
+                y: a.y + off * cos,
+                size: a.size,
+                font,
+                color,
+                rotate: rot,
+              });
             });
-          });
+          } else {
+            a.text.split("\n").forEach((line, k) => {
+              page.drawText(escapeWinAnsi(line), {
+                x: a.x,
+                y: a.y - a.size - k * a.size * 1.25,
+                size: a.size,
+                font,
+                color,
+              });
+            });
+          }
         } else if (a.type === "draw") {
           for (let k = 1; k < a.points.length; k++) {
             page.drawLine({
@@ -937,12 +1033,14 @@ async function savePdf() {
         } else if (a.type === "highlight") {
           page.drawRectangle({
             x: a.x, y: a.y, width: a.w, height: a.h,
+            ...(a.angle !== undefined ? { rotate: degrees((a.angle * 180) / Math.PI) } : {}),
             color: hexToRgb(a.color), opacity: 0.35,
           });
         } else if (a.type === "whiteout") {
           page.drawRectangle({
             x: a.x, y: a.y, width: a.w, height: a.h,
-            color: rgb(1, 1, 1), opacity: 1,
+            ...(a.angle !== undefined ? { rotate: degrees((a.angle * 180) / Math.PI) } : {}),
+            color: hexToRgb(a.color || "#ffffff"), opacity: 1,
           });
         } else if (a.type === "rect") {
           page.drawRectangle({
