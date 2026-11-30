@@ -16,7 +16,7 @@ const state = {
   pdfDoc: null,           // pdf.js Dokument
   pageAnnotations: [],    // pro Seitenindex: Array von Annotationen (PDF-Koordinaten)
   tool: "select",
-  color: "#e11d1d",
+  color: "#1F2328",
   size: 12,
   scale: 1.0,
   currentPage: 0,
@@ -52,6 +52,19 @@ function pushHistory() {
   if (history.stack.length > 60) history.stack.shift();
   history.pos = history.stack.length - 1;
 }
+
+/* Mehrere schnelle Aktionen (z. B. Pfeiltasten) zu einem Undo-Schritt zusammenfassen */
+let lastCoalesce = null;
+function pushHistoryCoalesced(tag) {
+  const now = Date.now();
+  if (lastCoalesce && lastCoalesce.tag === tag && now - lastCoalesce.t < 900 && history.pos > 0) {
+    history.stack.splice(history.pos, 1);
+  }
+  lastCoalesce = { tag, t: now };
+  pushHistory();
+}
+
+let pairSeq = 0; /* koppelt Ersatz-Text mit seiner Abdeckung */
 
 function applySnapshot(json) {
   state.pageAnnotations = JSON.parse(json);
@@ -102,6 +115,9 @@ async function openFile(file) {
     alert("Bitte eine gültige PDF-Datei auswählen.");
     return;
   }
+  if (state.dirty && !confirm("Es gibt ungespeicherte Änderungen. Beim Öffnen eines anderen Dokuments gehen sie verloren. Fortfahren?")) {
+    return;
+  }
   loading.classList.remove("hidden");
   try {
     const buffer = await file.arrayBuffer();
@@ -147,6 +163,20 @@ async function loadDocument() {
 async function renderAll() {
   if (state.rendering) return;
   state.rendering = true;
+
+  /* Scroll-Position über das Zoomen hinweg bewahren (verankert auf der obersten sichtbaren Seite) */
+  const scroller = viewer.parentElement;
+  let anchor = null;
+  if (viewer.children.length && scroller) {
+    const vTop = scroller.getBoundingClientRect().top;
+    let best = null, bestDist = Infinity;
+    viewer.querySelectorAll(".page-wrap").forEach((w) => {
+      const d = Math.abs(w.getBoundingClientRect().top - vTop);
+      if (d < bestDist) { bestDist = d; best = w; }
+    });
+    if (best) anchor = { pageIndex: +best.dataset.pageIndex, offset: best.getBoundingClientRect().top - vTop };
+  }
+
   viewer.innerHTML = "";
   for (let i = 0; i < state.pdfDoc.numPages; i++) {
     const page = await state.pdfDoc.getPage(i + 1);
@@ -196,6 +226,12 @@ async function renderAll() {
     if (thumb) thumb.classList.toggle("active", i === state.currentPage);
   }
   state.rendering = false;
+  if (anchor && scroller) {
+    const el = viewer.querySelector(`.page-wrap[data-page-index="${anchor.pageIndex}"]`);
+    if (el) {
+      scroller.scrollTop = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - anchor.offset;
+    }
+  }
   updateZoomLabel();
 }
 
@@ -230,7 +266,7 @@ function drawAnnotations(pageIndex, overlay, viewport) {
         ctx.save();
         ctx.translate(rx, ry);
         ctx.rotate(-a.angle);
-        ctx.fillRect(0, 0, a.w * state.scale, a.h * state.scale);
+        ctx.fillRect(0, -a.h * state.scale, a.w * state.scale, a.h * state.scale);
         ctx.restore();
       } else {
         const [x, yTop] = viewport.convertToViewportPoint(a.x, a.y + a.h);
@@ -302,13 +338,27 @@ function drawAnnotations(pageIndex, overlay, viewport) {
     for (let k = 0; k < s.matches.length; k++) {
       const m = s.matches[k];
       if (m.page !== pageIndex) continue;
-      const [x, yTop] = viewport.convertToViewportPoint(m.x, m.y + m.h);
       ctx.fillStyle = k === s.current ? "#F59E0B80" : "#FDE04766";
-      ctx.fillRect(x, yTop, m.w * state.scale, m.h * state.scale);
-      if (k === s.current) {
-        ctx.strokeStyle = "#D97706";
-        ctx.lineWidth = 1;
-        ctx.strokeRect(x, yTop, m.w * state.scale, m.h * state.scale);
+      if (m.angle !== undefined) {
+        const [rx, ry] = viewport.convertToViewportPoint(m.x, m.y);
+        ctx.save();
+        ctx.translate(rx, ry);
+        ctx.rotate(-m.angle);
+        ctx.fillRect(0, -m.h * state.scale, m.w * state.scale, m.h * state.scale);
+        if (k === s.current) {
+          ctx.strokeStyle = "#D97706";
+          ctx.lineWidth = 1;
+          ctx.strokeRect(0, -m.h * state.scale, m.w * state.scale, m.h * state.scale);
+        }
+        ctx.restore();
+      } else {
+        const [x, yTop] = viewport.convertToViewportPoint(m.x, m.y + m.h);
+        ctx.fillRect(x, yTop, m.w * state.scale, m.h * state.scale);
+        if (k === s.current) {
+          ctx.strokeStyle = "#D97706";
+          ctx.lineWidth = 1;
+          ctx.strokeRect(x, yTop, m.w * state.scale, m.h * state.scale);
+        }
       }
     }
   }
@@ -530,7 +580,7 @@ function attachOverlayHandlers(overlay, pageIndex, page, viewport, scale) {
     } else if (drag.mode === "highlight" || drag.mode === "whiteout") {
       redraw();
       const ctx = getOverlayCtx(overlay);
-      ctx.fillStyle = drag.mode === "highlight" ? state.color + "59" : "#ffffffcc";
+      ctx.fillStyle = drag.mode === "highlight" ? state.color + "59" : "#ffffff";
       ctx.fillRect(Math.min(drag.start.x, p.x), Math.min(drag.start.y, p.y), Math.abs(p.x - drag.start.x), Math.abs(p.y - drag.start.y));
     } else if (drag.mode === "rect" || drag.mode === "ellipse") {
       redraw();
@@ -737,7 +787,64 @@ async function getTextItems(pageIndex) {
   return out;
 }
 
+/* Farbe des Originaltexts aus den gerenderten Pixeln der Zeile bestimmen */
+function sampleTextColor(overlay, hit, viewport, bgHex) {
+  const fallback = () => {
+    const m = bgHex.replace("#", "");
+    const lum = 0.299 * parseInt(m.substring(0, 2), 16) + 0.587 * parseInt(m.substring(2, 4), 16) + 0.114 * parseInt(m.substring(4, 6), 16);
+    return lum < 110 ? "#F4F4F2" : "#191308";
+  };
+  try {
+    const canvas = overlay.parentElement.querySelector("canvas");
+    if (!canvas) return fallback();
+    const dpr = canvas.width / viewport.width;
+    const ctx = canvas.getContext("2d");
+    const cos = Math.cos(hit.angle), sin = Math.sin(hit.angle);
+    const h = hit.fs * 1.3;
+    const ox = hit.x + sin * hit.fs * 0.3, oy = hit.y - cos * hit.fs * 0.3;
+    const corners = [
+      [ox, oy],
+      [ox + cos * hit.w, oy + sin * hit.w],
+      [ox + cos * hit.w - sin * h, oy + sin * hit.w + cos * h],
+      [ox - sin * h, oy + cos * h],
+    ];
+    const vp = corners.map((c) => viewport.convertToViewportPoint(c[0], c[1]));
+    const xs = vp.map((p) => p[0] * dpr), ys = vp.map((p) => p[1] * dpr);
+    const x0 = Math.max(0, Math.floor(Math.min(...xs))), y0 = Math.max(0, Math.floor(Math.min(...ys)));
+    const x1 = Math.min(canvas.width, Math.ceil(Math.max(...xs))), y1 = Math.min(canvas.height, Math.ceil(Math.max(...ys)));
+    if (x1 - x0 < 2 || y1 - y0 < 2) return fallback();
+    const img = ctx.getImageData(x0, y0, x1 - x0, y1 - y0).data;
+    const m = bgHex.replace("#", "");
+    const br = parseInt(m.substring(0, 2), 16), bg = parseInt(m.substring(2, 4), 16), bb = parseInt(m.substring(4, 6), 16);
+    let maxD = 0;
+    const cands = [];
+    for (let i = 0; i < img.length; i += 4) {
+      const d = Math.hypot(img[i] - br, img[i + 1] - bg, img[i + 2] - bb);
+      if (d > maxD) maxD = d;
+      if (d > 110) cands.push([img[i], img[i + 1], img[i + 2], d]);
+    }
+    if (!cands.length || maxD < 60) return fallback();
+    const strong = cands.filter((c) => c[3] >= Math.max(110, maxD * 0.75));
+    let r = 0, g = 0, b = 0;
+    for (const c of strong) { r += c[0]; g += c[1]; b += c[2]; }
+    const hex = (v) => Math.round(v / strong.length).toString(16).padStart(2, "0");
+    return "#" + hex(r) + hex(g) + hex(b);
+  } catch {
+    return fallback();
+  }
+}
+
 async function openTextAt(overlay, p, pageIndex, viewport, scale) {
+  /* Eigener (bereits eingefügter) Text hat Vorrang: direkt bearbeiten statt doppeln */
+  const own = hitTestAnnotation(pageIndex, viewport, scale, p.x, p.y);
+  if (own >= 0) {
+    const a = state.pageAnnotations[pageIndex][own];
+    if (a && a.type === "text") {
+      openTextInput(overlay, p, pageIndex, viewport, scale, a, own);
+      return;
+    }
+  }
+
   const [px, py] = viewport.convertToPdfPoint(p.x, p.y);
   let hit = null;
   try {
@@ -759,22 +866,26 @@ async function openTextAt(overlay, p, pageIndex, viewport, scale) {
     const cos = Math.cos(hit.angle), sin = Math.sin(hit.angle);
     const ox = hit.x - cos + hit.fs * 0.3 * sin;
     const oy = hit.y - sin - hit.fs * 0.3 * cos;
+    const bg = sampleBackground(overlay, hit, viewport);
+    const pair = ++pairSeq;
     anns.unshift({
       type: "whiteout",
       x: ox, y: oy,
       w: hit.w + 2, h: hit.fs * 1.3,
       angle: hit.angle,
-      color: sampleBackground(overlay, hit, viewport),
+      color: bg,
+      pair,
     });
     anns.push({
       type: "text",
       x: hit.x, y: hit.y,
       text: hit.text,
       size: hit.fs,
-      color: "#191308",
+      color: sampleTextColor(overlay, hit, viewport, bg),
       family: hit.family,
       bold: false,
       angle: hit.angle,
+      pair,
     });
     state.dirty = true;
     updateThumbBadge(pageIndex);
@@ -821,7 +932,8 @@ function openTextInput(overlay, p, pageIndex, viewport, scale, existing = null, 
     done = true;
     const text = input.value.trim();
     input.remove();
-    if (!text) return;
+    if (!text) { if (existing && onCancel) onCancel(); return; }
+    if (existing && text === existing.text.trim()) { if (onCancel) onCancel(); return; }
     if (existing) {
       existing.text = text;
     } else {
@@ -850,6 +962,11 @@ function openTextInput(overlay, p, pageIndex, viewport, scale, existing = null, 
     if (onCancel) onCancel();
   };
 
+  input.addEventListener("input", () => {
+    input.style.height = "auto";
+    input.style.height = input.scrollHeight + "px";
+  });
+  input.style.height = input.scrollHeight + "px";
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
@@ -1405,8 +1522,15 @@ document.addEventListener("keydown", (e) => {
   if ((e.key === "Delete" || e.key === "Backspace") && state.sel) {
     e.preventDefault();
     const { page, idx } = state.sel;
-    if (state.pageAnnotations[page] && state.pageAnnotations[page][idx]) {
-      state.pageAnnotations[page].splice(idx, 1);
+    const anns = state.pageAnnotations[page];
+    if (anns && anns[idx]) {
+      const a = anns[idx];
+      if (a.type === "text" && a.pair !== undefined) {
+        const wi = anns.findIndex((w) => w.type === "whiteout" && w.pair === a.pair);
+        if (wi >= 0) anns.splice(wi, 1);
+      }
+      const ti = anns.indexOf(a);
+      if (ti >= 0) anns.splice(ti, 1);
       setSelection(null);
       redrawOverlay(page);
       updateThumbBadge(page);
@@ -1414,7 +1538,36 @@ document.addEventListener("keydown", (e) => {
       pushHistory();
     }
   }
+  if (state.sel && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) {
+    e.preventDefault();
+    const step = e.shiftKey ? 10 : 1;
+    const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+    const dy = e.key === "ArrowUp" ? step : e.key === "ArrowDown" ? -step : 0;
+    const a = state.pageAnnotations[state.sel.page] && state.pageAnnotations[state.sel.page][state.sel.idx];
+    if (a) {
+      moveAnnotation(a, dx, dy);
+      redrawOverlay(state.sel.page);
+      state.dirty = true;
+      pushHistoryCoalesced(`nudge:${state.sel.page}:${state.sel.idx}`);
+    }
+  }
   const mod = e.ctrlKey || e.metaKey;
+  if (mod && e.key.toLowerCase() === "d" && state.sel) {
+    e.preventDefault();
+    const { page, idx } = state.sel;
+    const src = state.pageAnnotations[page] && state.pageAnnotations[page][idx];
+    if (src && src.type !== "whiteout") {
+      const clone = JSON.parse(JSON.stringify(src));
+      if (clone.pair !== undefined) delete clone.pair;
+      moveAnnotation(clone, 10, -10);
+      state.pageAnnotations[page].splice(idx + 1, 0, clone);
+      setSelection({ page, idx: idx + 1 });
+      redrawOverlay(page);
+      updateThumbBadge(page);
+      state.dirty = true;
+      pushHistory();
+    }
+  }
   if (mod && e.key.toLowerCase() === "s") {
     e.preventDefault();
     savePdf();
@@ -1448,6 +1601,9 @@ $("btnUndo").addEventListener("click", undo);
 $("btnRedo").addEventListener("click", redo);
 
 async function newBlankPdf() {
+  if (state.dirty && !confirm("Es gibt ungespeicherte Änderungen. Beim Erstellen eines neuen Dokuments gehen sie verloren. Fortfahren?")) {
+    return;
+  }
   loading.classList.remove("hidden");
   try {
     const pdf = await PDFDocument.create();
@@ -1549,21 +1705,23 @@ async function runSearch(q) {
   const needle = q.toLowerCase();
   const matches = [];
   for (let i = 0; i < state.pdfDoc.numPages; i++) {
-    const page = await state.pdfDoc.getPage(i + 1);
-    const content = await page.getTextContent();
-    for (const it of content.items) {
-      if (!it.str || !it.width) continue;
-      const hay = it.str.toLowerCase();
+    const lines = await getTextItems(i);
+    for (const L of lines) {
+      const hay = L.text.toLowerCase();
       let from = hay.indexOf(needle);
       while (from !== -1) {
+        const cos = Math.cos(L.angle), sin = Math.sin(L.angle);
+        const o1 = L.w * (from / L.text.length);
+        const o2 = L.w * ((from + needle.length) / L.text.length);
         matches.push({
           page: i,
-          x: it.transform[4] + it.width * (from / it.str.length),
-          y: it.transform[5] - it.height * 0.22,
-          w: it.width * (q.length / it.str.length),
-          h: it.height * 1.35,
+          x: L.x + cos * o1 + sin * L.fs * 0.25,
+          y: L.y + sin * o1 - cos * L.fs * 0.25,
+          w: o2 - o1,
+          h: L.fs * 1.3,
+          angle: L.angle,
         });
-        from = hay.indexOf(needle, from + q.length);
+        from = hay.indexOf(needle, from + needle.length);
       }
     }
     if (token !== searchToken) return;
@@ -1709,7 +1867,7 @@ document.querySelectorAll(".sidebar-tabs .tab").forEach((tab) =>
 
 /* ---------- Scroll → aktuelle Seite ---------- */
 
-viewer.addEventListener("scroll", () => {
+viewer.parentElement.addEventListener("scroll", () => {
   const wraps = viewer.querySelectorAll(".page-wrap");
   let best = 0, bestDist = Infinity;
   wraps.forEach((w) => {
