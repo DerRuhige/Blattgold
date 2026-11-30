@@ -1,4 +1,4 @@
-# Blattgold 🇪🇺
+# Blattgold
 
 **Ein datenschutzfreundlicher PDF-Editor im Stil von Adobe Acrobat – Made in Europe with Mistral AI.**
 

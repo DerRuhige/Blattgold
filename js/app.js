@@ -234,7 +234,7 @@ function drawAnnotations(pageIndex, overlay, viewport) {
     } else if (a.type === "text") {
       const [x, y] = viewport.convertToViewportPoint(a.x, a.y);
       ctx.fillStyle = a.color;
-      ctx.font = `${a.size * state.scale}px Spectral, Georgia, serif`;
+      ctx.font = `${a.size * state.scale}px Arial, Helvetica, sans-serif`;
       ctx.textBaseline = "top";
       const lines = a.text.split("\n");
       lines.forEach((line, k) => ctx.fillText(line, x, y + k * a.size * state.scale * 1.25));
@@ -289,10 +289,10 @@ function drawAnnotations(pageIndex, overlay, viewport) {
       const m = s.matches[k];
       if (m.page !== pageIndex) continue;
       const [x, yTop] = viewport.convertToViewportPoint(m.x, m.y + m.h);
-      ctx.fillStyle = k === s.current ? "#D9A72673" : "#D9A72638";
+      ctx.fillStyle = k === s.current ? "#F59E0B80" : "#FDE04766";
       ctx.fillRect(x, yTop, m.w * state.scale, m.h * state.scale);
       if (k === s.current) {
-        ctx.strokeStyle = "#A67C1A";
+        ctx.strokeStyle = "#D97706";
         ctx.lineWidth = 1;
         ctx.strokeRect(x, yTop, m.w * state.scale, m.h * state.scale);
       }
@@ -370,7 +370,7 @@ function drawSelection(overlay, viewport, scale, pageIndex) {
   const b = bboxOfAnnotation(a, viewport, scale);
   const ctx = getOverlayCtx(overlay);
   ctx.save();
-  ctx.strokeStyle = "#D9A726";
+  ctx.strokeStyle = "#2563EB";
   ctx.setLineDash([5, 4]);
   ctx.lineWidth = 1.5;
   ctx.strokeRect(b.x - 4, b.y - 4, b.w + 8, b.h + 8);

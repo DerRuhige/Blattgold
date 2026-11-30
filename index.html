@@ -4,21 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Blattgold – PDFs bearbeiten im Browser</title>
-  <meta name="description" content="Der PDF-Editor als Vergolderwerkstatt. Bearbeitet Dokumente vollständig lokal im Browser. Made in Europe with Mistral AI." />
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='2' fill='%23241A11'/%3E%3Cpath d='M7 9h18v11H13l-2 4-1-4H7z' fill='%23D9A726'/%3E%3C/svg%3E" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Spectral:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="css/style.css?v=5" />
+  <meta name="description" content="Blattgold: vollständiger PDF-Editor, der komplett lokal im Browser läuft. Made in Europe with Mistral AI." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%232563EB'/%3E%3Cpath d='M10 8h9l4 4v12H10z' fill='%23fff'/%3E%3Cpath d='M13 15h7M13 18h7M13 21h5' stroke='%232563EB' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="css/style.css?v=6" />
 </head>
 <body>
-
-  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
-    <filter id="inkBleed">
-      <feTurbulence type="fractalNoise" baseFrequency=".05" numOctaves="2" seed="11" result="n"/>
-      <feDisplacementMap in="SourceGraphic" in2="n" scale="3.5"/>
-    </filter>
-  </svg>
 
   <header class="topbar">
     <div class="brand">
@@ -65,7 +55,7 @@
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-tabs">
         <button class="tab active" data-tab="pages">Seiten</button>
-        <button class="tab" data-tab="info">Werkstatt</button>
+        <button class="tab" data-tab="info">Hilfe</button>
       </div>
       <div class="tab-panel" id="panelPages">
         <div class="page-actions">
@@ -232,6 +222,6 @@
 
   <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
-  <script src="js/app.js?v=5"></script>
+  <script src="js/app.js?v=6"></script>
 </body>
 </html>
