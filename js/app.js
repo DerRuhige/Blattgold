@@ -71,7 +71,7 @@ function applySnapshot(json) {
   setSelection(null);
   redrawAllOverlays();
   state.pageAnnotations.forEach((_, i) => updateThumbBadge(i));
-  state.dirty = true;
+  state.dirty = history.pos > 0;
 }
 
 function undo() {
@@ -161,8 +161,9 @@ async function loadDocument() {
 /* ---------- Rendering ---------- */
 
 async function renderAll() {
-  if (state.rendering) return;
+  if (state.rendering) { state.pendingRender = true; return; }
   state.rendering = true;
+  try {
 
   /* Scroll-Position über das Zoomen hinweg bewahren (verankert auf der obersten sichtbaren Seite) */
   const scroller = viewer.parentElement;
@@ -195,7 +196,7 @@ async function renderAll() {
     canvas.style.height = viewport.height + "px";
     wrap.appendChild(canvas);
 
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = "#fff";
     ctx.fillRect(0, 0, viewport.width, viewport.height);
@@ -207,6 +208,7 @@ async function renderAll() {
     overlay.height = Math.floor(viewport.height * dpr);
     overlay.style.width = viewport.width + "px";
     overlay.style.height = viewport.height + "px";
+    overlay.getContext("2d", { willReadFrequently: true });
     wrap.appendChild(overlay);
 
     const label = document.createElement("div");
@@ -225,7 +227,6 @@ async function renderAll() {
     const thumb = thumbList.querySelector(`[data-page-index="${i}"]`);
     if (thumb) thumb.classList.toggle("active", i === state.currentPage);
   }
-  state.rendering = false;
   if (anchor && scroller) {
     const el = viewer.querySelector(`.page-wrap[data-page-index="${anchor.pageIndex}"]`);
     if (el) {
@@ -233,6 +234,10 @@ async function renderAll() {
     }
   }
   updateZoomLabel();
+  } finally {
+    state.rendering = false;
+    if (state.pendingRender) { state.pendingRender = false; renderAll(); }
+  }
 }
 
 function getOverlayCtx(overlay) {
@@ -437,6 +442,35 @@ function moveAnnotation(a, dx, dy) {
   }
 }
 
+/* Verschiebt Ersatz-Text zusammen mit seiner Abdeckung */
+function movePaired(pageIndex, a, dx, dy) {
+  moveAnnotation(a, dx, dy);
+  if (a.pair !== undefined) {
+    const partner = (state.pageAnnotations[pageIndex] || []).find((x) => x !== a && x.pair === a.pair);
+    if (partner) moveAnnotation(partner, dx, dy);
+  }
+}
+
+/* Hält Annotationen auf der Seite (nichts verschwindet halb außerhalb) */
+function clampAnnotation(a, pw, ph) {
+  const cx = (v) => Math.min(Math.max(v, 0), pw);
+  const cy = (v) => Math.min(Math.max(v, 0), ph);
+  if (a.type === "draw") {
+    a.points = a.points.map((p) => [cx(p[0]), cy(p[1])]);
+  } else if (a.type === "line" || a.type === "arrow") {
+    a.x1 = cx(a.x1); a.y1 = cy(a.y1);
+    a.x2 = cx(a.x2); a.y2 = cy(a.y2);
+  } else if (a.angle === undefined && a.w !== undefined) {
+    a.x = cx(a.x);
+    a.y = cy(a.y);
+    a.w = Math.max(0, Math.min(a.w, pw - a.x));
+    a.h = Math.max(0, Math.min(a.h, ph - a.y));
+  } else {
+    a.x = cx(a.x);
+    a.y = cy(a.y);
+  }
+}
+
 function setSelection(sel) {
   const prev = state.sel;
   state.sel = sel;
@@ -508,6 +542,12 @@ function attachOverlayHandlers(overlay, pageIndex, page, viewport, scale) {
   let drag = null;
   let currentPoints = [];
 
+  const pw = viewport.width / scale, ph = viewport.height / scale;
+  const toPdf = (x, y) => {
+    const [px, py] = viewport.convertToPdfPoint(x, y);
+    return [Math.min(Math.max(px, 0), pw), Math.min(Math.max(py, 0), ph)];
+  };
+
   const redraw = () => {
     drawAnnotations(pageIndex, overlay, viewport);
     drawSelection(overlay, viewport, scale, pageIndex);
@@ -572,7 +612,11 @@ function attachOverlayHandlers(overlay, pageIndex, page, viewport, scale) {
     } else if (drag.mode === "move") {
       const a1 = viewport.convertToPdfPoint(drag.start.x, drag.start.y);
       const a2 = viewport.convertToPdfPoint(p.x, p.y);
-      moveAnnotation(state.pageAnnotations[pageIndex][drag.idx], a2[0] - a1[0], a2[1] - a1[1]);
+      const moved = state.pageAnnotations[pageIndex][drag.idx];
+      if (moved) {
+        movePaired(pageIndex, moved, a2[0] - a1[0], a2[1] - a1[1]);
+        clampAnnotation(moved, pw, ph);
+      }
       drag.start = p;
       drag.moved = true;
       redraw();
@@ -634,7 +678,7 @@ function attachOverlayHandlers(overlay, pageIndex, page, viewport, scale) {
 
     if (d.mode === "draw") {
       if (currentPoints.length >= 2) {
-        const pdfPoints = currentPoints.map((pt) => viewport.convertToPdfPoint(pt.x, pt.y));
+        const pdfPoints = currentPoints.map((pt) => toPdf(pt.x, pt.y));
         state.pageAnnotations[pageIndex].push({
           type: "draw",
           points: pdfPoints,
@@ -651,8 +695,8 @@ function attachOverlayHandlers(overlay, pageIndex, page, viewport, scale) {
       const w = Math.abs(p.x - d.start.x);
       const h = Math.abs(p.y - d.start.y);
       if (w > 3 && h > 3) {
-        const [px, py] = viewport.convertToPdfPoint(x, y + h);
-        const [px2] = viewport.convertToPdfPoint(x + w, y);
+        const [px, py] = toPdf(x, y + h);
+        const [px2] = toPdf(x + w, y);
         state.pageAnnotations[pageIndex].push({
           type: d.mode,
           x: px, y: py,
@@ -668,8 +712,8 @@ function attachOverlayHandlers(overlay, pageIndex, page, viewport, scale) {
       const w = Math.abs(p.x - d.start.x);
       const h = Math.abs(p.y - d.start.y);
       if (w > 3 && h > 3) {
-        const [x1, y1] = viewport.convertToPdfPoint(x, y + h);
-        const [x2, y2] = viewport.convertToPdfPoint(x + w, y);
+        const [x1, y1] = toPdf(x, y + h);
+        const [x2, y2] = toPdf(x + w, y);
         state.pageAnnotations[pageIndex].push({
           type: d.mode,
           x: x1, y: y1, w: x2 - x1, h: y2 - y1,
@@ -681,8 +725,8 @@ function attachOverlayHandlers(overlay, pageIndex, page, viewport, scale) {
       }
     } else if (d.mode === "line" || d.mode === "arrow") {
       if (Math.hypot(p.x - d.start.x, p.y - d.start.y) > 6) {
-        const [x1, y1] = viewport.convertToPdfPoint(d.start.x, d.start.y);
-        const [x2, y2] = viewport.convertToPdfPoint(p.x, p.y);
+        const [x1, y1] = toPdf(d.start.x, d.start.y);
+        const [x2, y2] = toPdf(p.x, p.y);
         state.pageAnnotations[pageIndex].push({
           type: d.mode,
           x1, y1, x2, y2,
@@ -787,18 +831,52 @@ async function getTextItems(pageIndex) {
   return out;
 }
 
+/* Tintendichte (Anteil Schrift-Pixel) in einem Zeilenbereich messen */
+function measureInkDensity(canvas, hit, viewport, bgHex) {
+  try {
+    const dpr = canvas.width / viewport.width;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    const cos = Math.cos(hit.angle), sin = Math.sin(hit.angle);
+    const h = hit.fs * 1.3;
+    const ox = hit.x + sin * hit.fs * 0.3, oy = hit.y - cos * hit.fs * 0.3;
+    const corners = [
+      [ox, oy],
+      [ox + cos * hit.w, oy + sin * hit.w],
+      [ox + cos * hit.w - sin * h, oy + sin * hit.w + cos * h],
+      [ox - sin * h, oy + cos * h],
+    ];
+    const vp = corners.map((c) => viewport.convertToViewportPoint(c[0], c[1]));
+    const xs = vp.map((p) => p[0] * dpr), ys = vp.map((p) => p[1] * dpr);
+    const x0 = Math.max(0, Math.floor(Math.min(...xs))), y0 = Math.max(0, Math.floor(Math.min(...ys)));
+    const x1 = Math.min(canvas.width, Math.ceil(Math.max(...xs))), y1 = Math.min(canvas.height, Math.ceil(Math.max(...ys)));
+    if (x1 - x0 < 2 || y1 - y0 < 2) return 0;
+    const img = ctx.getImageData(x0, y0, x1 - x0, y1 - y0).data;
+    const m = bgHex.replace("#", "");
+    const br = parseInt(m.substring(0, 2), 16), bg = parseInt(m.substring(2, 4), 16), bb = parseInt(m.substring(4, 6), 16);
+    let ink = 0, total = 0;
+    for (let i = 0; i < img.length; i += 4) {
+      if (img[i + 3] < 40) continue;
+      total++;
+      if (Math.hypot(img[i] - br, img[i + 1] - bg, img[i + 2] - bb) > 110) ink++;
+    }
+    return total > 0 ? ink / total : 0;
+  } catch {
+    return 0;
+  }
+}
+
 /* Farbe des Originaltexts aus den gerenderten Pixeln der Zeile bestimmen */
-function sampleTextColor(overlay, hit, viewport, bgHex) {
+function sampleTextInk(overlay, hit, viewport, bgHex) {
   const fallback = () => {
     const m = bgHex.replace("#", "");
     const lum = 0.299 * parseInt(m.substring(0, 2), 16) + 0.587 * parseInt(m.substring(2, 4), 16) + 0.114 * parseInt(m.substring(4, 6), 16);
-    return lum < 110 ? "#F4F4F2" : "#191308";
+    return { color: lum < 110 ? "#F4F4F2" : "#191308", density: 0 };
   };
   try {
     const canvas = overlay.parentElement.querySelector("canvas");
     if (!canvas) return fallback();
     const dpr = canvas.width / viewport.width;
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
     const cos = Math.cos(hit.angle), sin = Math.sin(hit.angle);
     const h = hit.fs * 1.3;
     const ox = hit.x + sin * hit.fs * 0.3, oy = hit.y - cos * hit.fs * 0.3;
@@ -817,18 +895,22 @@ function sampleTextColor(overlay, hit, viewport, bgHex) {
     const m = bgHex.replace("#", "");
     const br = parseInt(m.substring(0, 2), 16), bg = parseInt(m.substring(2, 4), 16), bb = parseInt(m.substring(4, 6), 16);
     let maxD = 0;
+    let inkCount = 0;
+    let total = 0;
     const cands = [];
     for (let i = 0; i < img.length; i += 4) {
+      if (img[i + 3] < 40) continue;
+      total++;
       const d = Math.hypot(img[i] - br, img[i + 1] - bg, img[i + 2] - bb);
       if (d > maxD) maxD = d;
-      if (d > 110) cands.push([img[i], img[i + 1], img[i + 2], d]);
+      if (d > 110) { inkCount++; cands.push([img[i], img[i + 1], img[i + 2], d]); }
     }
     if (!cands.length || maxD < 60) return fallback();
     const strong = cands.filter((c) => c[3] >= Math.max(110, maxD * 0.75));
     let r = 0, g = 0, b = 0;
     for (const c of strong) { r += c[0]; g += c[1]; b += c[2]; }
     const hex = (v) => Math.round(v / strong.length).toString(16).padStart(2, "0");
-    return "#" + hex(r) + hex(g) + hex(b);
+    return { color: "#" + hex(r) + hex(g) + hex(b), density: total > 0 ? inkCount / total : 0 };
   } catch {
     return fallback();
   }
@@ -867,6 +949,7 @@ async function openTextAt(overlay, p, pageIndex, viewport, scale) {
     const ox = hit.x - cos + hit.fs * 0.3 * sin;
     const oy = hit.y - sin - hit.fs * 0.3 * cos;
     const bg = sampleBackground(overlay, hit, viewport);
+    const ink = sampleTextInk(overlay, hit, viewport, bg);
     const pair = ++pairSeq;
     anns.unshift({
       type: "whiteout",
@@ -881,7 +964,7 @@ async function openTextAt(overlay, p, pageIndex, viewport, scale) {
       x: hit.x, y: hit.y,
       text: hit.text,
       size: hit.fs,
-      color: sampleTextColor(overlay, hit, viewport, bg),
+      color: ink.color,
       family: hit.family,
       bold: false,
       angle: hit.angle,
@@ -891,6 +974,13 @@ async function openTextAt(overlay, p, pageIndex, viewport, scale) {
     updateThumbBadge(pageIndex);
     drawAnnotations(pageIndex, overlay, viewport);
     const a = anns[anns.length - 1];
+    /* Fettheit selbstkalibrieren: ist der dargestellte Ersatz duenner als das Original? */
+    const replDensity = measureInkDensity(overlay, hit, viewport, bg);
+    if (ink.density > 0.03 && replDensity > 0.03) {
+      if (replDensity < ink.density * 0.8) a.bold = true;
+      else if (replDensity > ink.density * 1.3) a.bold = false;
+      drawAnnotations(pageIndex, overlay, viewport);
+    }
     openTextInput(overlay, p, pageIndex, viewport, scale, a, anns.length - 1, () => {
       state.pageAnnotations[pageIndex] = JSON.parse(pre);
       redrawOverlay(pageIndex);
@@ -919,9 +1009,9 @@ function openTextInput(overlay, p, pageIndex, viewport, scale, existing = null, 
     input.style.top = p.y + "px";
   }
   input.style.color = color;
-  input.style.fontSize = Math.max(12, size * scale) + "px";
+  input.style.fontSize = Math.max(8, size * scale) + "px";
   input.style.fontFamily = familyStack(existing ? existing.family : "sans");
-  input.style.fontWeight = existing && isBold(existing) ? "600" : "400";
+  input.style.fontWeight = existing && isBold(existing) ? "700" : "400";
   overlay.parentElement.appendChild(input);
   input.focus();
   if (existing) input.select();
@@ -991,11 +1081,13 @@ imageInput.addEventListener("change", async () => {
 function placeImage(overlay, p, pageIndex, viewport) {
   const img = new Image();
   img.onload = () => {
-    const maxW = overlay.width;
     const scale = Math.min(1, 200 / img.width);
     const w = img.width * scale;
     const h = img.height * scale;
-    const [px, py] = viewport.convertToPdfPoint(p.x, p.y + h);
+    const pw = viewport.width / state.scale, ph = viewport.height / state.scale;
+    const raw = viewport.convertToPdfPoint(p.x, p.y + h);
+    const px = Math.min(Math.max(raw[0], 0), Math.max(0, pw - w));
+    const py = Math.min(Math.max(raw[1], h / 2), ph);
     state.pageAnnotations[pageIndex].push({
       type: "image",
       x: px, y: py, w, h,
@@ -1035,8 +1127,7 @@ function openSignatureModal(onDone) {
 }
 
 function clearSig() {
-  sigCtx.fillStyle = "#fff";
-  sigCtx.fillRect(0, 0, sigPad.width, sigPad.height);
+  sigCtx.clearRect(0, 0, sigPad.width, sigPad.height);
 }
 
 sigPad.addEventListener("pointerdown", (e) => {
@@ -1073,7 +1164,10 @@ function placeSignature(overlay, p, pageIndex, viewport) {
   img.onload = () => {
     const w = 160;
     const h = w * (img.height / img.width);
-    const [px, py] = viewport.convertToPdfPoint(p.x, p.y + h);
+    const pw = viewport.width / state.scale, ph = viewport.height / state.scale;
+    const raw = viewport.convertToPdfPoint(p.x, p.y + h);
+    const px = Math.min(Math.max(raw[0], 0), Math.max(0, pw - w));
+    const py = Math.min(Math.max(raw[1], h / 2), ph);
     state.pageAnnotations[pageIndex].push({
       type: "image",
       x: px, y: py, w, h,
@@ -1223,6 +1317,7 @@ async function savePdf() {
 function escapeWinAnsi(s) {
   return s.replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"')
           .replace(/\u2013|\u2014/g, "-").replace(/\u2026/g, "...")
+          .replace(/\u20AC/g, "EUR")
           .replace(/[^\x00-\xFF]/g, "");
 }
 
@@ -1461,7 +1556,7 @@ function setTool(tool) {
   document.querySelectorAll(".tool").forEach((b) =>
     b.classList.toggle("active", b.dataset.tool === tool));
   viewer.querySelectorAll(".annot-canvas").forEach((o) => {
-    o.style.cursor = tool === "select" ? "default" : "crosshair";
+    o.style.cursor = tool === "select" ? "default" : tool === "text" ? "text" : "crosshair";
   });
 }
 
@@ -1518,7 +1613,14 @@ document.addEventListener("keydown", (e) => {
     if (map[e.key] === "signature" && !state.signatureDataUrl) openSignatureModal();
     else setTool(map[e.key]);
   }
-  if (e.key === "Escape") setTool("select");
+  if (e.key === "Escape") {
+    if (!$("signatureModal").classList.contains("hidden")) {
+      $("signatureModal").classList.add("hidden");
+      sigCallback = null;
+    }
+    state.pendingImage = null;
+    setTool("select");
+  }
   if ((e.key === "Delete" || e.key === "Backspace") && state.sel) {
     e.preventDefault();
     const { page, idx } = state.sel;
@@ -1545,7 +1647,7 @@ document.addEventListener("keydown", (e) => {
     const dy = e.key === "ArrowUp" ? step : e.key === "ArrowDown" ? -step : 0;
     const a = state.pageAnnotations[state.sel.page] && state.pageAnnotations[state.sel.page][state.sel.idx];
     if (a) {
-      moveAnnotation(a, dx, dy);
+      movePaired(state.sel.page, a, dx, dy);
       redrawOverlay(state.sel.page);
       state.dirty = true;
       pushHistoryCoalesced(`nudge:${state.sel.page}:${state.sel.idx}`);
@@ -1583,6 +1685,10 @@ document.addEventListener("keydown", (e) => {
   if (mod && e.key.toLowerCase() === "f") {
     e.preventDefault();
     openSearch();
+  }
+  if (mod && e.key.toLowerCase() === "o") {
+    e.preventDefault();
+    fileInput.click();
   }
 });
 
@@ -1766,13 +1872,17 @@ $("btnRotRight").addEventListener("click", () => state.pdfDoc && rebuildPdf({ ki
 $("btnPageUp").addEventListener("click", () => {
   if (state.currentPage > 0) {
     const target = state.currentPage - 1;
-    rebuildPdf({ kind: "move", index: state.currentPage, dir: -1 }).then(() => { state.currentPage = target; });
+    rebuildPdf({ kind: "move", index: state.currentPage, dir: -1 }).then(() => {
+      state.currentPage = target; scrollToPage(target); markActiveThumb();
+    });
   }
 });
 $("btnPageDown").addEventListener("click", () => {
   if (state.pdfDoc && state.currentPage < state.pdfDoc.numPages - 1) {
     const target = state.currentPage + 1;
-    rebuildPdf({ kind: "move", index: state.currentPage, dir: 1 }).then(() => { state.currentPage = target; });
+    rebuildPdf({ kind: "move", index: state.currentPage, dir: 1 }).then(() => {
+      state.currentPage = target; scrollToPage(target); markActiveThumb();
+    });
   }
 });
 $("btnPageDup").addEventListener("click", () => {
@@ -1836,12 +1946,16 @@ mergeInput.addEventListener("change", async () => {
     if (dragThumb !== null) return;
     e.preventDefault();
     dropZone.classList.toggle("dragover", true);
+    const hint = $("dropHint");
+    if (hint) hint.classList.toggle("hidden", !state.bytes);
   }));
 ["dragleave", "drop"].forEach((ev) =>
   window.addEventListener(ev, (e) => {
     e.preventDefault();
     if (ev === "dragleave" && e.relatedTarget) return;
     dropZone.classList.remove("dragover");
+    const hint = $("dropHint");
+    if (hint) hint.classList.add("hidden");
   }));
 window.addEventListener("drop", (e) => {
   if (dragThumb !== null) { e.preventDefault(); return; }

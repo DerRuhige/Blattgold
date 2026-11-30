@@ -19,7 +19,7 @@ Läuft **komplett lokal im Browser**: Deine PDFs werden nie hochgeladen. Kein Se
 | **Wiederholen/Rückgängig** | Undo/Redo über alle Bearbeitungsschritte (Strg + Z / Strg + Y) |
 | **KI (optional)** | Mit dem Dokument chatten & zusammenfassen lassen – via Mistral AI |
 
-Tastenkürzel: `1–9`, `0`, `U` Werkzeug wählen · `Esc` Auswahlwerkzeug · `Strg/Cmd + S` Speichern · `Strg/Cmd + F` Suchen · `Strg/Cmd + Z` Rückgängig · `Strg/Cmd + Y` Wiederholen · `Entf` Auswahl löschen · `Pfeiltasten` Auswahl verschieben (mit `Shift` in 10er-Schritten) · `Strg/Cmd + D` Auswahl duplizieren · `Enter` Text bestätigen · `Shift+Enter` Zeilenumbruch im Textfeld.
+Tastenkürzel: `1–9`, `0`, `U` Werkzeug wählen · `Esc` Auswahlwerkzeug · `Strg/Cmd + S` Speichern · `Strg/Cmd + O` Öffnen · `Strg/Cmd + F` Suchen · `Strg/Cmd + Z` Rückgängig · `Strg/Cmd + Y` Wiederholen · `Entf` Auswahl löschen · `Pfeiltasten` Auswahl verschieben (mit `Shift` in 10er-Schritten) · `Strg/Cmd + D` Auswahl duplizieren · `Enter` Text bestätigen · `Shift+Enter` Zeilenumbruch im Textfeld.
 
 ## Lokal starten
 
