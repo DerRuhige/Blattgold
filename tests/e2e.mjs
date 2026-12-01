@@ -54,6 +54,22 @@ async function generateFixtures() {
     p.drawText(`Seite ${i + 1} Inhalt`, { x: 60, y: 400, size: 20, font: bh });
   }
   await writeFile(join(tmp, "big.pdf"), await big.save());
+
+  const formPdf = await PDFDocument.create();
+  const fpage = formPdf.addPage([595, 842]);
+  const fform = formPdf.getForm();
+  const ftf = fform.createTextField("e2e.name");
+  ftf.setText("Originalwert");
+  ftf.addToPage(fpage, { x: 60, y: 700, width: 250, height: 24 });
+  const fcb = fform.createCheckBox("e2e.agree");
+  fcb.addToPage(fpage, { x: 60, y: 660, width: 14, height: 14 });
+  const fdd = fform.createDropdown("e2e.city");
+  fdd.addOptions(["Berlin", "Hamburg"]);
+  fdd.addToPage(fpage, { x: 60, y: 620, width: 160, height: 22 });
+  const frg = fform.createRadioGroup("e2e.color");
+  frg.addOptionToPage("rot", fpage, { x: 60, y: 580, width: 12, height: 12 });
+  frg.addOptionToPage("blau", fpage, { x: 80, y: 580, width: 12, height: 12 });
+  await writeFile(join(tmp, "form.pdf"), await formPdf.save());
 }
 
 /* ---------- Statischer Server ---------- */
@@ -117,6 +133,7 @@ function inflateAllStreams(buf) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
   let jsErrors = 0;
   page.on("pageerror", (e) => { jsErrors++; console.log("PAGEERROR:", e.message); });
+  page.on("dialog", (d) => d.accept().catch(() => {}));
 
   await page.goto(`http://localhost:${PORT}/`, { waitUntil: "networkidle" });
   await page.setInputFiles("#fileInput", join(tmp, "stress.pdf"));
@@ -252,9 +269,39 @@ function inflateAllStreams(buf) {
   } catch (e) { pwBlocked = /password/i.test(e.message || ""); }
   check("Passwortschutz: öffnet mit Passwort, blockiert ohne", pwOk && pwBlocked);
 
+  /* 5b) Formularfelder (AcroForm): anzeigen, ausfuellen, speichern */
+  await page.setInputFiles("#fileInput", join(tmp, "form.pdf"));
+  await page.waitForTimeout(2500);
+  const formCount = await page.evaluate(() => document.querySelectorAll(".form-field").length);
+  const prefill = await page.locator(".form-field").first().inputValue();
+  check("Formular: Felder erkannt + Vorbelegung", formCount === 5 && prefill === "Originalwert",
+    `felder=${formCount}, vorbelegung=${JSON.stringify(prefill)}`);
+
+  await page.click('.tool[data-tool="select"]');
+  await page.locator(".form-field").first().fill("E2E Eintrag");
+  await page.check('.form-field[type="checkbox"]');
+  await page.check('.form-field[type="radio"] >> nth=1');
+  const formB64 = await saveB64();
+  const formOut = join(tmp, "form_out.pdf");
+  await writeFile(formOut, Buffer.from(formB64, "base64"));
+  let formVals = null;
+  try {
+    const fdoc = await PDFDocument.load(await readFile(formOut));
+    const ff = fdoc.getForm();
+    formVals = {
+      text: ff.getTextField("e2e.name").getText(),
+      checked: ff.getCheckBox("e2e.agree").isChecked(),
+      radio: ff.getRadioGroup("e2e.color").getSelected(),
+    };
+  } catch (e) { formVals = { error: e.message }; }
+  check("Formular: Werte in gespeicherter PDF",
+    formVals.text === "E2E Eintrag" && formVals.checked === true && formVals.radio === "blau",
+    JSON.stringify(formVals));
+
   /* 6) Lazy-Rendering bei großen Dokumenten */
   await page.setInputFiles("#fileInput", join(tmp, "big.pdf"));
-  await page.waitForTimeout(3000);
+  await page.waitForFunction(() => document.querySelectorAll(".page-wrap").length === 40, null, { timeout: 30000 });
+  await page.waitForTimeout(1000);
   const lazy1 = await page.evaluate(() => {
     const wraps = [...document.querySelectorAll(".page-wrap")];
     const far = wraps[25].querySelector("canvas");

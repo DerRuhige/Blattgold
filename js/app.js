@@ -9,7 +9,7 @@ const PDFJS_VERSION = "3.11.174";
 pdfjsLib.GlobalWorkerOptions.workerSrc =
   `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_VERSION}/build/pdf.worker.min.js`;
 
-const { PDFDocument, StandardFonts, rgb, degrees } = PDFLib;
+const { PDFDocument, StandardFonts, rgb, degrees, PDFTextField, PDFCheckBox, PDFRadioGroup, PDFDropdown, PDFOptionList } = PDFLib;
 
 const state = {
   bytes: null,            // Uint8Array der aktuell geladenen PDF
@@ -29,6 +29,8 @@ const state = {
   search: null,    // { query, matches: [{page,x,y,w,h}], current }
   textItems: {},   // pro Seite: Textzeilen aus dem Original (für Klick-auf-Text-Bearbeitung)
   sel: [],         // Mehrfachauswahl: [{ page, idx }]
+  formFields: [],  // AcroForm-Felder: [{ page, name, type, x, y, w, h, options, multiline, maxLength, radioValue, readOnly }]
+  formValues: {},  // aktueller Wert je Feldname
   fillOn: false,
   fillColor: "#FDE68A",
   lineWidth: 2,
@@ -190,6 +192,7 @@ async function openFile(file) {
     state.fileName = file.name;
     state.pageAnnotations = [];
     state.sel = [];
+    state.formValues = {};
     state.extractedText = null;
     state.extractionPromise = null;
     state.currentPage = 0;
@@ -208,6 +211,9 @@ async function loadDocument() {
   if (state.pdfDoc) state.pdfDoc.destroy();
   state.pdfDoc = await pdfjsLib.getDocument({ data: state.bytes.slice(0) }).promise;
   state.textItems = {};
+  state.formFields = [];
+  try { state.formFields = await parseFormFields(); }
+  catch (err) { console.warn("Formularfelder konnten nicht gelesen werden:", err); }
   if (state.pageAnnotations.length !== state.pdfDoc.numPages) {
     const ann = state.pageAnnotations;
     state.pageAnnotations = Array.from(
@@ -221,6 +227,144 @@ async function loadDocument() {
   resetHistory();
   await renderAll();
   await renderThumbs();
+}
+
+/* ---------- Formularfelder (AcroForm) ---------- */
+
+async function parseFormFields() {
+  const pdf = await PDFDocument.load(state.bytes, { ignoreEncryption: true });
+  const form = pdf.getForm();
+  const pageRefs = new Map(pdf.getPages().map((p, i) => [p.ref, i]));
+  const out = [];
+  for (const f of form.getFields()) {
+    const name = f.getName();
+    let type = "text", options = [], multiline = false, maxLength = 0;
+    let value = "";
+    if (f instanceof PDFTextField) {
+      type = "text";
+      multiline = f.isMultiline();
+      maxLength = f.getMaxLength() || 0;
+      value = f.getText() || "";
+    } else if (f instanceof PDFCheckBox) {
+      type = "checkbox";
+      value = f.isChecked();
+    } else if (f instanceof PDFRadioGroup) {
+      type = "radio";
+      options = f.getOptions();
+      value = f.getSelected() || "";
+    } else if (f instanceof PDFDropdown) {
+      type = "dropdown";
+      options = f.getOptions();
+      value = (f.getSelected() || [])[0] || "";
+    } else if (f instanceof PDFOptionList) {
+      type = "dropdown";
+      options = f.getOptions();
+      value = (f.getSelected() || [])[0] || "";
+    } else {
+      continue;
+    }
+    if (!(name in state.formValues)) state.formValues[name] = value;
+    const widgets = f.acroField.getWidgets();
+    widgets.forEach((w, wi) => {
+      let page = 0;
+      try { page = pageRefs.get(w.P()) ?? 0; } catch { page = 0; }
+      const r = w.getRectangle();
+      out.push({
+        name, type, page,
+        x: r.x, y: r.y, w: r.width, h: r.height,
+        options, multiline, maxLength,
+        radioValue: type === "radio" ? (options[wi] ?? String(wi)) : undefined,
+        readOnly: f.isReadOnly(),
+      });
+    });
+  }
+  return out;
+}
+
+function applyFormValues(pdf) {
+  const names = state.formValues ? Object.keys(state.formValues) : [];
+  if (!names.length) return;
+  let form;
+  try { form = pdf.getForm(); } catch { return; }
+  for (const name of names) {
+    const val = state.formValues[name];
+    try {
+      const f = form.getField(name);
+      if (f instanceof PDFTextField) f.setText(String(val ?? ""));
+      else if (f instanceof PDFCheckBox) { val ? f.check() : f.uncheck(); }
+      else if (f instanceof PDFRadioGroup) { if (val) f.select(val); }
+      else if (f instanceof PDFDropdown) { if (val) f.select(val); }
+      else if (f instanceof PDFOptionList) { if (val) f.select(val); }
+    } catch (err) { console.warn("Formularfeld \"" + name + "\" konnte nicht gesetzt werden:", err); }
+  }
+  try { form.updateFieldAppearances(); } catch (err) { console.warn("Formular-Optik konnte nicht aktualisiert werden:", err); }
+}
+
+function buildFormLayer(rec) {
+  const layer = document.createElement("div");
+  layer.className = "form-layer" + (state.tool !== "select" ? " pointer-off" : "");
+  const fields = state.formFields.filter((f) => f.page === rec.i);
+  for (const f of fields) {
+    const [x1, y1] = rec.viewport.convertToViewportPoint(f.x, f.y);
+    const [x2, y2] = rec.viewport.convertToViewportPoint(f.x + f.w, f.y + f.h);
+    const left = Math.min(x1, x2), top = Math.min(y1, y2);
+    const wpx = Math.max(4, Math.abs(x2 - x1)), hpx = Math.max(4, Math.abs(y2 - y1));
+    let el;
+    if (f.type === "text") {
+      el = document.createElement(f.multiline ? "textarea" : "input");
+      if (!f.multiline) el.type = "text";
+      el.value = state.formValues[f.name] ?? "";
+      if (f.maxLength) el.maxLength = f.maxLength;
+      el.style.fontSize = Math.max(9, Math.min(hpx * 0.62, 18)) + "px";
+      el.addEventListener("input", () => {
+        state.formValues[f.name] = el.value;
+        state.dirty = true;
+      });
+    } else if (f.type === "checkbox") {
+      el = document.createElement("input");
+      el.type = "checkbox";
+      el.checked = state.formValues[f.name] === true;
+      el.style.width = Math.min(hpx, wpx) + "px";
+      el.style.height = Math.min(hpx, wpx) + "px";
+      el.addEventListener("change", () => {
+        state.formValues[f.name] = el.checked;
+        state.dirty = true;
+      });
+    } else if (f.type === "radio") {
+      el = document.createElement("input");
+      el.type = "radio";
+      el.name = "formradio_" + f.name;
+      el.value = f.radioValue ?? "";
+      el.checked = state.formValues[f.name] === f.radioValue;
+      el.style.width = Math.min(hpx, wpx) + "px";
+      el.style.height = Math.min(hpx, wpx) + "px";
+      el.addEventListener("change", () => {
+        state.formValues[f.name] = f.radioValue;
+        state.dirty = true;
+      });
+    } else {
+      el = document.createElement("select");
+      for (const opt of f.options) {
+        const o = document.createElement("option");
+        o.value = opt; o.textContent = opt;
+        el.appendChild(o);
+      }
+      if (state.formValues[f.name]) el.value = state.formValues[f.name];
+      el.style.fontSize = Math.max(9, Math.min(hpx * 0.62, 16)) + "px";
+      el.addEventListener("change", () => {
+        state.formValues[f.name] = el.value;
+        state.dirty = true;
+      });
+    }
+    el.className = "form-field";
+    if (f.readOnly) el.readOnly = true, el.disabled = true;
+    el.style.left = left + "px";
+    el.style.top = top + "px";
+    el.style.width = wpx + "px";
+    el.style.height = hpx + "px";
+    layer.appendChild(el);
+  }
+  return layer;
 }
 
 /* ---------- Rendering ---------- */
@@ -296,6 +440,8 @@ async function renderAll() {
     const octx = overlay.getContext("2d");
     octx.setTransform(dpr, 0, 0, dpr, 0, 0);
     wrap.appendChild(overlay);
+
+    if (state.formFields.length) wrap.appendChild(buildFormLayer({ i, viewport }));
 
     const label = document.createElement("div");
     label.className = "page-label";
@@ -1328,6 +1474,7 @@ function placeSignature(overlay, p, pageIndex, viewport) {
 
 async function buildPdfBytes() {
     const pdf = await PDFDocument.load(state.bytes, { ignoreEncryption: true });
+    applyFormValues(pdf);
     const fonts = {
       sans: await pdf.embedFont(StandardFonts.Helvetica),
       sansBold: await pdf.embedFont(StandardFonts.HelveticaBold),
@@ -1462,7 +1609,7 @@ async function buildPdfBytes() {
       }
     }
 
-    return await pdf.save();
+    return await pdf.save({ updateFieldAppearances: false });
 }
 
 async function savePdf() {
@@ -2120,6 +2267,8 @@ function setTool(tool) {
   viewer.querySelectorAll(".annot-canvas").forEach((o) => {
     o.style.cursor = tool === "select" ? "default" : tool === "text" ? "text" : "crosshair";
   });
+  viewer.querySelectorAll(".form-layer").forEach((l) =>
+    l.classList.toggle("pointer-off", tool !== "select"));
 }
 
 document.querySelectorAll(".tool").forEach((btn) =>

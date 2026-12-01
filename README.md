@@ -13,6 +13,7 @@ Läuft **komplett lokal im Browser**: Deine PDFs werden nie hochgeladen. Kein Se
 | **Markieren & Abdecken** | Textmarker, weiße Abdeckung |
 | **Echtes Schwärzen** | Werkzeug „Schwärzen“ (Taste R): der Text wird beim Speichern wirklich aus dem Content-Stream der Datei entfernt – nicht nur überdeckt |
 | **Passwortschutz** | PDF verschlüsselt mit Passwort speichern („Schutz“-Button) |
+| **Formulare ausfüllen** | AcroForm-Formularfelder (Text, Checkbox, Radioknöpfe, Auswahllisten) direkt ausfüllen — Werte werden beim Speichern in die Datei geschrieben |
 | **Zeichnen** | Freihand, Rechteck, Linie, Pfeil, Ellipse – mit Farb-, Füll- und Strichstärkewahl, Mehrfachauswahl (Shift+Klick) |
 | **Bilder & Unterschrift** | PNG/JPEG einfügen, Unterschrift zeichnen und platzieren |
 | **Seiten** | Drehen, löschen, verschieben, duplizieren, Leerseite einfügen, per Drag & Drop sortieren, Seitenbereich als neue PDF exportieren |

@@ -333,6 +333,27 @@ a.btn {
 }
 .page-wrap canvas { display: block; }
 .page-wrap .annot-canvas { position: absolute; inset: 0; touch-action: none; }
+
+/* Formularfelder (AcroForm) ueber der Seite; leere Bereiche lassen Klicks durch */
+.page-wrap .form-layer { position: absolute; inset: 0; pointer-events: none; }
+.form-layer.pointer-off .form-field { pointer-events: none; }
+.page-wrap .form-field {
+  position: absolute;
+  pointer-events: auto;
+  box-sizing: border-box;
+  padding: 0 4px;
+  border: 1px solid #B9C2CC;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.85);
+  font-family: inherit;
+  color: #1F2328;
+}
+.page-wrap .form-field:focus { outline: none; border-color: #2563EB; box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.18); }
+.page-wrap .form-field[type="checkbox"], .page-wrap .form-field[type="radio"] {
+  padding: 0; border: none; background: transparent; accent-color: #2563EB; cursor: pointer;
+}
+.page-wrap select.form-field { padding: 0 2px; cursor: pointer; }
+.page-wrap textarea.form-field { resize: none; line-height: 1.25; }
 .page-wrap .page-label {
   position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%);
   font-variant-numeric: tabular-nums;
