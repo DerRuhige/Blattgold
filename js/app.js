@@ -273,6 +273,7 @@ async function renderAll() {
     wrap.className = "page-wrap";
     wrap.dataset.pageIndex = i;
     wrap.style.width = viewport.width + "px";
+    wrap.style.containIntrinsicSize = "auto " + viewport.width + "px " + (viewport.height + 28) + "px";
 
     const canvas = document.createElement("canvas");
     canvas.width = Math.floor(viewport.width * dpr);
@@ -281,7 +282,7 @@ async function renderAll() {
     canvas.style.height = viewport.height + "px";
     wrap.appendChild(canvas);
 
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    const ctx = canvas.getContext("2d");
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = "#fff";
     ctx.fillRect(0, 0, viewport.width, viewport.height);
@@ -292,7 +293,7 @@ async function renderAll() {
     overlay.height = Math.floor(viewport.height * dpr);
     overlay.style.width = viewport.width + "px";
     overlay.style.height = viewport.height + "px";
-    const octx = overlay.getContext("2d", { willReadFrequently: true });
+    const octx = overlay.getContext("2d");
     octx.setTransform(dpr, 0, 0, dpr, 0, 0);
     wrap.appendChild(overlay);
 
@@ -2592,18 +2593,23 @@ document.querySelectorAll(".sidebar-tabs .tab").forEach((tab) =>
 
 /* ---------- Scroll → aktuelle Seite ---------- */
 
+let curPageRaf = 0;
 viewer.parentElement.addEventListener("scroll", () => {
-  const wraps = viewer.querySelectorAll(".page-wrap");
-  let best = 0, bestDist = Infinity;
-  wraps.forEach((w) => {
-    const d = Math.abs(w.getBoundingClientRect().top);
-    if (d < bestDist) { bestDist = d; best = +w.dataset.pageIndex; }
+  if (curPageRaf) return;
+  curPageRaf = requestAnimationFrame(() => {
+    curPageRaf = 0;
+    const wraps = viewer.querySelectorAll(".page-wrap");
+    let best = 0, bestDist = Infinity;
+    wraps.forEach((w) => {
+      const d = Math.abs(w.getBoundingClientRect().top);
+      if (d < bestDist) { bestDist = d; best = +w.dataset.pageIndex; }
+    });
+    if (best !== state.currentPage) {
+      state.currentPage = best;
+      document.querySelectorAll(".thumb").forEach((t) =>
+        t.classList.toggle("active", +t.dataset.pageIndex === best));
+    }
   });
-  if (best !== state.currentPage) {
-    state.currentPage = best;
-    document.querySelectorAll(".thumb").forEach((t) =>
-      t.classList.toggle("active", +t.dataset.pageIndex === best));
-  }
 }, { passive: true });
 
 /* =========================================================
