@@ -1,0 +1,175 @@
+# Blattgold – PDF Editor
+
+**English** · [Deutsch](README.md)
+
+![Blattgold – edit PDFs directly in your browser](assets/readme-banner.png)
+
+**▶ Live: [blattgold.netlify.app](https://blattgold.netlify.app)**
+
+A privacy-friendly PDF editor in the style of Adobe Acrobat – Made in Europe with Mistral AI. Runs **entirely locally in your browser**: your PDFs are never uploaded. No server, no database, no cookies.
+
+---
+
+## Features
+
+- **Edit text** – click existing text to adopt and rework it (position, angle, size, font, and color are preserved), insert new multi-line text
+- **True redaction** (key `R`) – the text is really removed from the file's content stream on save, not just covered up
+- **Password protection** – save the PDF encrypted with a password ("Schutz" button)
+- **Fill in forms** – AcroForm fields (text fields, checkboxes, radio buttons, dropdowns) can be filled directly; values are written into the file
+- **Drawing** – freehand, rectangle, line, arrow, ellipse with color, fill, and stroke width
+- **Multi-select** – via `Shift+Click`, then move, delete, or duplicate together (`Ctrl+D`)
+- **Images & signature** – insert PNG/JPEG, draw and place a signature
+- **Page operations** – rotate, delete, move, duplicate, drag & drop reordering, insert blank page, export a page range as a new PDF
+- **Documents** – merge multiple PDFs, create a new blank document
+- **Full-text search** – with match navigation (`Ctrl + F`)
+- **Undo/redo** – across all editing steps, including page operations (`Ctrl + Z` / `Ctrl + Y`)
+- **Large documents** – pages and thumbnails are rendered only while scrolling (lazy loading)
+- **AI assistant (optional)** – chat with the document & summarize it via [Mistral AI](https://mistral.ai)
+- **No cloud connection** – everything is processed locally in your browser
+
+---
+
+## Changelog
+
+**1.4**
+- **Form fields (AcroForm)**: text fields, checkboxes, radio buttons, and dropdowns are displayed and can be filled directly; values are written into the PDF on save (including fresh appearance streams)
+- Scrolling performance: rAF-throttled page detection, GPU canvas rendering, `content-visibility` for page elements
+- "More tools" link in the top bar
+
+**1.3**
+- **True redaction** (key `R`): text is really removed from the content stream on save (including rotated text detected via the CTM)
+- **Password-protected export** via @cantoo/pdf-lib (printing allowed, copying/modification blocked)
+- Tools: fill color for shapes, stroke-width slider, multi-select via `Shift+Click`
+
+**1.2**
+- **Undo/redo for page operations** (up to 10 steps, interwoven with the annotation history)
+- **Lazy rendering**: only visible pages are rendered (thumbnails too) – large documents open and scroll smoothly
+- Rotation-aware text detection: rotated pages and tilted text, column layouts
+
+**1.1**
+- Text replacement without a visible box: font, size, angle, and color of the original text are adopted, self-calibrating bold detection
+- Light, neutral design (redesign)
+
+**1.0**
+- First version: viewer, text, highlighter, whiteout, drawing, images, signature, page operations, search, merge
+
+---
+
+## Usage
+
+1. Open [blattgold.netlify.app](https://blattgold.netlify.app) (or drop a PDF onto the page)
+2. Edit – every tool has a tooltip; help panel via the `?` icon
+3. Click **Save** → the edited PDF is downloaded
+
+### Enabling Mistral AI (optional)
+
+1. Create a free API key at [console.mistral.ai](https://console.mistral.ai) (free tier "La Plateforme")
+2. Click **KI-Assistent** in the top right of the editor and paste the key – it is stored only in your browser's `localStorage`
+3. Ask questions about the document or click "Zusammenfassen" (summarize) – requests go straight to Mistral AI's EU servers (France), without any intermediary server
+
+Without a key, all editing features work in full.
+
+---
+
+## Running locally
+
+Simply open `index.html` in your browser, or start any web server:
+
+```bash
+python3 -m http.server 8080
+# → http://localhost:8080
+```
+
+### Tests (E2E)
+
+The E2E suite drives the app in headless Chromium and checks, among other things, redaction, forms, password protection, multi-select, page undo, and lazy rendering. It also runs on every push via GitHub Actions (`.github/workflows/ci.yml`).
+
+```bash
+npm install
+npm test
+```
+
+---
+
+## Project structure
+
+```
+blattgold/
+├── index.html            App shell: toolbar, tools, panels, modals
+├── css/
+│   └── style.css         Light, neutral design
+├── js/
+│   └── app.js            All logic: rendering, tools, saving
+├── tests/
+│   └── e2e.mjs           E2E suite (Playwright, generates its own test PDFs)
+├── assets/
+│   └── readme-banner.png
+├── .github/
+│   └── workflows/ci.yml  GitHub Actions: E2E tests on every push
+├── netlify.toml          Hosting configuration
+└── package.json          Test dependencies
+```
+
+---
+
+## Keyboard shortcuts
+
+| Shortcut | Function |
+|---|---|
+| `1`–`9`, `0`, `U`, `R` | Select tool |
+| `Esc` | Select tool / close modal |
+| `Ctrl/Cmd + S` | Save |
+| `Ctrl/Cmd + O` | Open |
+| `Ctrl/Cmd + F` | Full-text search |
+| `Ctrl/Cmd + Z` / `Ctrl/Cmd + Y` | Undo / redo (including page operations) |
+| `Del` | Delete selection |
+| `Arrow keys` | Move selection (with `Shift` in steps of 10) |
+| `Ctrl/Cmd + D` | Duplicate selection |
+| `PageUp` / `PageDown` | Previous / next page |
+| `Enter` / `Shift+Enter` | Confirm text / line break |
+
+---
+
+## Technology
+
+- [pdf.js](https://github.com/mozilla/pdf.js) – rendering in the viewer
+- [pdf-lib](https://github.com/Hopding/pdf-lib) – editing & saving (text, shapes, images, pages, redaction)
+- [@cantoo/pdf-lib](https://github.com/cantoo-scribe/pdf-lib) – only for the password-protected export (loaded lazily)
+- Vanilla JavaScript – no framework, no build pipeline
+- Libraries are loaded via CDN
+
+---
+
+## Privacy
+
+- PDFs never leave your device – all processing happens client-side
+- No tracking, no cookies, no server logs
+- Mistral requests (only if you use the AI) go directly to Mistral AI's EU infrastructure (France), GDPR-compliant; your API key stays in your browser
+
+---
+
+## Browser compatibility
+
+| Browser | Supported |
+|---|---|
+| Google Chrome / Chromium (current) | ✅ |
+| Microsoft Edge (current) | ✅ |
+| Brave | ✅ |
+| Firefox (current) | ✅ |
+| Safari 16+ | ✅ |
+
+---
+
+## Known limitations
+
+- Protected (password-encrypted) PDFs cannot be edited.
+- True redaction covers text in the main content stream; text embedded in form XObjects (rare) cannot be removed. As a precaution, spot-check the redacted file.
+- With page operations (delete/rotate pages etc.) the document is rebuilt internally – save form values first.
+- Annotations on rotated pages (90°/270°) may be placed with an offset when saving.
+- With very large PDFs (> 100 MB), browser memory may become the limiting factor.
+
+---
+
+## License
+
+MIT License – free to use, modify, and distribute.
