@@ -26,9 +26,12 @@ const state = {
   extractionPromise: null,
   rendering: false,
   dirty: false,
-  sel: null,
   search: null,    // { query, matches: [{page,x,y,w,h}], current }
   textItems: {},   // pro Seite: Textzeilen aus dem Original (für Klick-auf-Text-Bearbeitung)
+  sel: [],         // Mehrfachauswahl: [{ page, idx }]
+  fillOn: false,
+  fillColor: "#FDE68A",
+  lineWidth: 2,
 };
 
 let dragThumb = null; // Seitenbild, das gerade per Drag & Drop sortiert wird
@@ -53,6 +56,54 @@ function pushHistory() {
   history.pos = history.stack.length - 1;
 }
 
+/* ---------- Undo für Seitenoperationen (Byte-Snapshots) ---------- */
+
+const pageUndo = { stack: [], pos: -1 };
+
+function pushPageSnapshot() {
+  pageUndo.stack = pageUndo.stack.slice(0, pageUndo.pos + 1);
+  pageUndo.stack.push({
+    bytes: state.bytes.slice(0),
+    annotations: JSON.parse(JSON.stringify(state.pageAnnotations)),
+  });
+  if (pageUndo.stack.length > 10) pageUndo.stack.shift();
+  pageUndo.pos = pageUndo.stack.length - 1;
+}
+
+function captureUndoSlot() {
+  return {
+    bytes: state.bytes.slice(0),
+    annotations: JSON.parse(JSON.stringify(state.pageAnnotations)),
+  };
+}
+
+async function restorePageSnapshot(snap) {
+  state.bytes = snap.bytes;
+  state.pageAnnotations = snap.annotations;
+  state.sel = [];
+  state.extractedText = null;
+  state.extractionPromise = null;
+  await loadDocument();
+}
+
+async function undoPageOp() {
+  if (pageUndo.pos < 0) return false;
+  const snap = pageUndo.stack[pageUndo.pos];
+  pageUndo.stack[pageUndo.pos] = captureUndoSlot();
+  pageUndo.pos--;
+  await restorePageSnapshot(snap);
+  return true;
+}
+
+async function redoPageOp() {
+  if (pageUndo.pos + 1 >= pageUndo.stack.length) return false;
+  pageUndo.pos++;
+  const snap = pageUndo.stack[pageUndo.pos];
+  pageUndo.stack[pageUndo.pos] = captureUndoSlot();
+  await restorePageSnapshot(snap);
+  return true;
+}
+
 /* Mehrere schnelle Aktionen (z. B. Pfeiltasten) zu einem Undo-Schritt zusammenfassen */
 let lastCoalesce = null;
 function pushHistoryCoalesced(tag) {
@@ -75,15 +126,29 @@ function applySnapshot(json) {
 }
 
 function undo() {
-  if (!state.bytes || history.pos <= 0) { toastInfo("Nichts rückgängig zu tun."); return; }
-  history.pos--;
-  applySnapshot(history.stack[history.pos]);
+  if (state.bytes && history.pos > 0) {
+    history.pos--;
+    applySnapshot(history.stack[history.pos]);
+    return;
+  }
+  if (state.bytes && pageUndo.pos >= 0) {
+    undoPageOp().catch((err) => console.error(err));
+    return;
+  }
+  toastInfo("Nichts rückgängig zu tun.");
 }
 
 function redo() {
-  if (!state.bytes || history.pos >= history.stack.length - 1) { toastInfo("Nichts wiederherzustellen."); return; }
-  history.pos++;
-  applySnapshot(history.stack[history.pos]);
+  if (state.bytes && history.pos < history.stack.length - 1) {
+    history.pos++;
+    applySnapshot(history.stack[history.pos]);
+    return;
+  }
+  if (state.bytes && pageUndo.pos + 1 < pageUndo.stack.length) {
+    redoPageOp().catch((err) => console.error(err));
+    return;
+  }
+  toastInfo("Nichts wiederherzustellen.");
 }
 
 /* ---------- DOM ---------- */
@@ -124,7 +189,7 @@ async function openFile(file) {
     state.bytes = new Uint8Array(buffer);
     state.fileName = file.name;
     state.pageAnnotations = [];
-    state.sel = null;
+    state.sel = [];
     state.extractedText = null;
     state.extractionPromise = null;
     state.currentPage = 0;
@@ -160,6 +225,22 @@ async function loadDocument() {
 
 /* ---------- Rendering ---------- */
 
+/* Seiten werden erst gerendert, wenn sie sichtbar sind (schnell bei großen Dokumenten) */
+let lazyObserver = null;
+let thumbObserver = null;
+
+async function renderPageNow(rec) {
+  if (rec.done) return;
+  rec.done = true;
+  try {
+    await rec.page.render({ canvasContext: rec.ctx, viewport: rec.viewport }).promise;
+    drawAnnotations(rec.i, rec.overlay, rec.viewport);
+    drawSelection(rec.overlay, rec.viewport, state.scale, rec.i);
+  } catch (err) {
+    console.warn("Seite " + (rec.i + 1) + " konnte nicht gerendert werden:", err);
+  }
+}
+
 async function renderAll() {
   if (state.rendering) { state.pendingRender = true; return; }
   state.rendering = true;
@@ -179,10 +260,14 @@ async function renderAll() {
   }
 
   viewer.innerHTML = "";
+  if (lazyObserver) lazyObserver.disconnect();
+
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const pageEls = [];
+
   for (let i = 0; i < state.pdfDoc.numPages; i++) {
     const page = await state.pdfDoc.getPage(i + 1);
     const viewport = page.getViewport({ scale: state.scale });
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
     const wrap = document.createElement("div");
     wrap.className = "page-wrap";
@@ -200,7 +285,6 @@ async function renderAll() {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = "#fff";
     ctx.fillRect(0, 0, viewport.width, viewport.height);
-    await page.render({ canvasContext: ctx, viewport }).promise;
 
     const overlay = document.createElement("canvas");
     overlay.className = "annot-canvas";
@@ -208,7 +292,8 @@ async function renderAll() {
     overlay.height = Math.floor(viewport.height * dpr);
     overlay.style.width = viewport.width + "px";
     overlay.style.height = viewport.height + "px";
-    overlay.getContext("2d", { willReadFrequently: true });
+    const octx = overlay.getContext("2d", { willReadFrequently: true });
+    octx.setTransform(dpr, 0, 0, dpr, 0, 0);
     wrap.appendChild(overlay);
 
     const label = document.createElement("div");
@@ -217,16 +302,35 @@ async function renderAll() {
     wrap.appendChild(label);
 
     viewer.appendChild(wrap);
-    drawAnnotations(i, overlay, viewport);
-    drawSelection(overlay, viewport, state.scale, i);
-
-    const octx = overlay.getContext("2d");
-    octx.setTransform(dpr, 0, 0, dpr, 0, 0);
     attachOverlayHandlers(overlay, i, page, viewport, state.scale);
+    pageEls.push({ wrap, page, viewport, canvas, ctx, overlay, i, done: false });
 
     const thumb = thumbList.querySelector(`[data-page-index="${i}"]`);
     if (thumb) thumb.classList.toggle("active", i === state.currentPage);
   }
+
+  /* Sichtbare Seiten sofort rendern, den Rest beim Scrollen nachreichen */
+  lazyObserver = new IntersectionObserver(
+    (entries) => {
+      for (const en of entries) {
+        if (!en.isIntersecting) continue;
+        const rec = pageEls.find((r) => r.wrap === en.target);
+        if (rec) {
+          lazyObserver.unobserve(rec.wrap);
+          renderPageNow(rec);
+        }
+      }
+    },
+    { root: scroller, rootMargin: "600px 0px" }
+  );
+  const scTop = scroller ? scroller.getBoundingClientRect().top : 0;
+  const scBottom = scroller ? scroller.getBoundingClientRect().bottom : window.innerHeight;
+  for (const rec of pageEls) {
+    const r = rec.wrap.getBoundingClientRect();
+    if (r.top < scBottom + 600 && r.bottom > scTop - 600) renderPageNow(rec);
+    else lazyObserver.observe(rec.wrap);
+  }
+
   if (anchor && scroller) {
     const el = viewer.querySelector(`.page-wrap[data-page-index="${anchor.pageIndex}"]`);
     if (el) {
@@ -264,8 +368,9 @@ function drawAnnotations(pageIndex, overlay, viewport) {
       ctx.moveTo(pts[0][0], pts[0][1]);
       for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k][0], pts[k][1]);
       ctx.stroke();
-    } else if (a.type === "highlight" || a.type === "whiteout") {
-      ctx.fillStyle = a.type === "highlight" ? a.color + "59" : (a.color || "#ffffff");
+    } else if (a.type === "highlight" || a.type === "whiteout" || a.type === "redact") {
+      ctx.fillStyle = a.type === "highlight" ? a.color + "59"
+        : (a.color || (a.type === "redact" ? "#000000" : "#ffffff"));
       if (a.angle !== undefined) {
         const [rx, ry] = viewport.convertToViewportPoint(a.x, a.y);
         ctx.save();
@@ -298,6 +403,10 @@ function drawAnnotations(pageIndex, overlay, viewport) {
       ctx.strokeStyle = a.color;
       ctx.lineWidth = (a.lineWidth || 1) * state.scale;
       if (a.type === "rect") {
+        if (a.fill) {
+          ctx.fillStyle = a.fill;
+          ctx.fillRect(x, yTop, a.w * state.scale, a.h * state.scale);
+        }
         ctx.strokeRect(x, yTop, a.w * state.scale, a.h * state.scale);
       } else {
         ctx.beginPath();
@@ -306,6 +415,10 @@ function drawAnnotations(pageIndex, overlay, viewport) {
           Math.abs(a.w * state.scale) / 2, Math.abs(a.h * state.scale) / 2,
           0, 0, Math.PI * 2
         );
+        if (a.fill) {
+          ctx.fillStyle = a.fill;
+          ctx.fill();
+        }
         ctx.stroke();
       }
     } else if (a.type === "line" || a.type === "arrow") {
@@ -471,29 +584,30 @@ function clampAnnotation(a, pw, ph) {
   }
 }
 
-function setSelection(sel) {
+function setSelection(items) {
   const prev = state.sel;
-  state.sel = sel;
-  return prev || null;
+  state.sel = items ? items.filter(Boolean) : [];
+  return prev && prev.length ? prev : null;
 }
 
 function drawSelection(overlay, viewport, scale, pageIndex) {
-  const sel = state.sel;
-  if (!sel || sel.page !== pageIndex) return;
-  const a = (state.pageAnnotations[pageIndex] || [])[sel.idx];
-  if (!a) return;
-  const b = bboxOfAnnotation(a, viewport, scale);
   const ctx = getOverlayCtx(overlay);
-  ctx.save();
-  ctx.strokeStyle = "#2563EB";
-  ctx.setLineDash([5, 4]);
-  ctx.lineWidth = 1.5;
-  ctx.strokeRect(b.x - 4, b.y - 4, b.w + 8, b.h + 8);
-  ctx.restore();
+  for (const sel of state.sel) {
+    if (sel.page !== pageIndex) continue;
+    const a = (state.pageAnnotations[pageIndex] || [])[sel.idx];
+    if (!a) continue;
+    const b = bboxOfAnnotation(a, viewport, scale);
+    ctx.save();
+    ctx.strokeStyle = "#2563EB";
+    ctx.setLineDash([5, 4]);
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(b.x - 4, b.y - 4, b.w + 8, b.h + 8);
+    ctx.restore();
+  }
 }
 
 function shapeLineWidth() {
-  return Math.max(1, state.size * 0.2);
+  return state.lineWidth;
 }
 
 /* Schriftfamilie des Originals übernehmen (pdf.js meldet serif/sans-serif/monospace) */
@@ -572,16 +686,28 @@ function attachOverlayHandlers(overlay, pageIndex, page, viewport, scale) {
       else openSignatureModal(() => placeSignature(overlay, p, pageIndex, viewport));
       return;
     }
-    if (["draw", "highlight", "whiteout", "rect", "ellipse", "line", "arrow"].includes(state.tool)) {
+    if (["draw", "highlight", "whiteout", "redact", "rect", "ellipse", "line", "arrow"].includes(state.tool)) {
       drag = { mode: state.tool, start: p };
       currentPoints = [p];
       return;
     }
 
     const idx = hitTestAnnotation(pageIndex, viewport, scale, p.x, p.y);
-    setSelection(idx >= 0 ? { page: pageIndex, idx } : null);
+    if (idx >= 0 && e.shiftKey) {
+      const wasSel = state.sel.some((s) => s.page === pageIndex && s.idx === idx);
+      setSelection(wasSel
+        ? state.sel.filter((s) => !(s.page === pageIndex && s.idx === idx))
+        : [...state.sel, { page: pageIndex, idx }]);
+    } else if (idx >= 0) {
+      const already = state.sel.some((s) => s.page === pageIndex && s.idx === idx);
+      if (!already) setSelection([{ page: pageIndex, idx }]);
+    } else {
+      setSelection([]);
+    }
     redraw();
-    if (idx >= 0) drag = { mode: "move", start: p, idx };
+    if (idx >= 0 && state.sel.some((s) => s.page === pageIndex)) {
+      drag = { mode: "move", start: p, moved: false };
+    }
   });
 
   overlay.addEventListener("pointermove", (e) => {
@@ -601,7 +727,7 @@ function attachOverlayHandlers(overlay, pageIndex, page, viewport, scale) {
         const q = currentPoints[currentPoints.length - 2];
         const ctx = getOverlayCtx(overlay);
         ctx.strokeStyle = state.color;
-        ctx.lineWidth = state.size * scale * 0.4;
+        ctx.lineWidth = shapeLineWidth() * scale;
         ctx.lineCap = "round";
         ctx.lineJoin = "round";
         ctx.beginPath();
@@ -612,19 +738,24 @@ function attachOverlayHandlers(overlay, pageIndex, page, viewport, scale) {
     } else if (drag.mode === "move") {
       const a1 = viewport.convertToPdfPoint(drag.start.x, drag.start.y);
       const a2 = viewport.convertToPdfPoint(p.x, p.y);
-      const moved = state.pageAnnotations[pageIndex][drag.idx];
-      if (moved) {
-        movePaired(pageIndex, moved, a2[0] - a1[0], a2[1] - a1[1]);
-        clampAnnotation(moved, pw, ph);
+      const dx = a2[0] - a1[0], dy = a2[1] - a1[1];
+      for (const s of state.sel) {
+        if (s.page !== pageIndex) continue;
+        const moved = state.pageAnnotations[pageIndex][s.idx];
+        if (moved) {
+          movePaired(pageIndex, moved, dx, dy);
+          clampAnnotation(moved, pw, ph);
+        }
       }
       drag.start = p;
       drag.moved = true;
       redraw();
       state.dirty = true;
-    } else if (drag.mode === "highlight" || drag.mode === "whiteout") {
+    } else if (drag.mode === "highlight" || drag.mode === "whiteout" || drag.mode === "redact") {
       redraw();
       const ctx = getOverlayCtx(overlay);
-      ctx.fillStyle = drag.mode === "highlight" ? state.color + "59" : "#ffffff";
+      ctx.fillStyle = drag.mode === "highlight" ? state.color + "59"
+        : drag.mode === "redact" ? "#000000" : "#ffffff";
       ctx.fillRect(Math.min(drag.start.x, p.x), Math.min(drag.start.y, p.y), Math.abs(p.x - drag.start.x), Math.abs(p.y - drag.start.y));
     } else if (drag.mode === "rect" || drag.mode === "ellipse") {
       redraw();
@@ -636,10 +767,18 @@ function attachOverlayHandlers(overlay, pageIndex, page, viewport, scale) {
       ctx.strokeStyle = state.color;
       ctx.lineWidth = shapeLineWidth() * scale;
       if (drag.mode === "rect") {
+        if (state.fillOn) {
+          ctx.fillStyle = state.fillColor;
+          ctx.fillRect(x, y, w, h);
+        }
         ctx.strokeRect(x, y, w, h);
       } else {
         ctx.beginPath();
         ctx.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
+        if (state.fillOn) {
+          ctx.fillStyle = state.fillColor;
+          ctx.fill();
+        }
         ctx.stroke();
       }
     } else if (drag.mode === "line" || drag.mode === "arrow") {
@@ -683,13 +822,13 @@ function attachOverlayHandlers(overlay, pageIndex, page, viewport, scale) {
           type: "draw",
           points: pdfPoints,
           color: state.color,
-          width: state.size * 0.4,
+          width: shapeLineWidth(),
         });
-        setSelection({ page: pageIndex, idx: state.pageAnnotations[pageIndex].length - 1 });
+        setSelection([{ page: pageIndex, idx: state.pageAnnotations[pageIndex].length - 1 }]);
         pushHistory();
       }
       currentPoints = [];
-    } else if (d.mode === "highlight" || d.mode === "whiteout") {
+    } else if (d.mode === "highlight" || d.mode === "whiteout" || d.mode === "redact") {
       const x = Math.min(d.start.x, p.x);
       const y = Math.min(d.start.y, p.y);
       const w = Math.abs(p.x - d.start.x);
@@ -701,9 +840,9 @@ function attachOverlayHandlers(overlay, pageIndex, page, viewport, scale) {
           type: d.mode,
           x: px, y: py,
           w: px2 - px, h: h / scale,
-          color: d.mode === "whiteout" ? "#ffffff" : state.color,
+          color: d.mode === "whiteout" ? "#ffffff" : d.mode === "redact" ? "#000000" : state.color,
         });
-        setSelection({ page: pageIndex, idx: state.pageAnnotations[pageIndex].length - 1 });
+        setSelection([{ page: pageIndex, idx: state.pageAnnotations[pageIndex].length - 1 }]);
         pushHistory();
       }
     } else if (d.mode === "rect" || d.mode === "ellipse") {
@@ -719,8 +858,9 @@ function attachOverlayHandlers(overlay, pageIndex, page, viewport, scale) {
           x: x1, y: y1, w: x2 - x1, h: y2 - y1,
           color: state.color,
           lineWidth: shapeLineWidth(),
+          ...(state.fillOn ? { fill: state.fillColor } : {}),
         });
-        setSelection({ page: pageIndex, idx: state.pageAnnotations[pageIndex].length - 1 });
+        setSelection([{ page: pageIndex, idx: state.pageAnnotations[pageIndex].length - 1 }]);
         pushHistory();
       }
     } else if (d.mode === "line" || d.mode === "arrow") {
@@ -733,7 +873,7 @@ function attachOverlayHandlers(overlay, pageIndex, page, viewport, scale) {
           color: state.color,
           lineWidth: shapeLineWidth(),
         });
-        setSelection({ page: pageIndex, idx: state.pageAnnotations[pageIndex].length - 1 });
+        setSelection([{ page: pageIndex, idx: state.pageAnnotations[pageIndex].length - 1 }]);
         pushHistory();
       }
     } else {
@@ -1037,7 +1177,7 @@ function openTextInput(overlay, p, pageIndex, viewport, scale, existing = null, 
         family: "sans",
         bold: false,
       });
-      setSelection({ page: pageIndex, idx: state.pageAnnotations[pageIndex].length - 1 });
+      setSelection([{ page: pageIndex, idx: state.pageAnnotations[pageIndex].length - 1 }]);
     }
     drawAnnotations(pageIndex, overlay, viewport);
     drawSelection(overlay, viewport, scale, pageIndex);
@@ -1185,10 +1325,7 @@ function placeSignature(overlay, p, pageIndex, viewport) {
 
 /* ---------- Speichern (pdf-lib) ---------- */
 
-async function savePdf() {
-  if (!state.bytes) return;
-  loading.classList.remove("hidden");
-  try {
+async function buildPdfBytes() {
     const pdf = await PDFDocument.load(state.bytes, { ignoreEncryption: true });
     const fonts = {
       sans: await pdf.embedFont(StandardFonts.Helvetica),
@@ -1199,6 +1336,21 @@ async function savePdf() {
       monoBold: await pdf.embedFont(StandardFonts.CourierBold),
     };
     const pages = pdf.getPages();
+
+    /* Echtes Schwärzen: Text in geschwärzten Bereichen wirklich aus dem
+       Content-Stream entfernen (vor dem Zeichnen der schwarzen Boxen) */
+    for (let i = 0; i < pages.length; i++) {
+      const rects = (state.pageAnnotations[i] || [])
+        .filter((a) => a.type === "redact")
+        .map((a) => ({
+          x0: Math.min(a.x, a.x + a.w), x1: Math.max(a.x, a.x + a.w),
+          y0: Math.min(a.y, a.y + a.h), y1: Math.max(a.y, a.y + a.h),
+        }));
+      if (rects.length) {
+        try { await redactPageTexts(pdf, i, rects); }
+        catch (err) { console.warn("Schwärzen der Seite " + (i + 1) + " fehlgeschlagen:", err); }
+      }
+    }
 
     for (let i = 0; i < state.pageAnnotations.length && i < pages.length; i++) {
       const page = pages[i];
@@ -1253,9 +1405,15 @@ async function savePdf() {
             ...(a.angle !== undefined ? { rotate: degrees((a.angle * 180) / Math.PI) } : {}),
             color: hexToRgb(a.color || "#ffffff"), opacity: 1,
           });
+        } else if (a.type === "redact") {
+          page.drawRectangle({
+            x: a.x, y: a.y, width: a.w, height: a.h,
+            color: hexToRgb(a.color || "#000000"), opacity: 1,
+          });
         } else if (a.type === "rect") {
           page.drawRectangle({
             x: a.x, y: a.y, width: a.w, height: a.h,
+            ...(a.fill ? { color: hexToRgb(a.fill) } : {}),
             borderColor: hexToRgb(a.color),
             borderWidth: a.lineWidth || 1,
           });
@@ -1263,6 +1421,7 @@ async function savePdf() {
           page.drawEllipse({
             x: a.x + a.w / 2, y: a.y + a.h / 2,
             xScale: a.w / 2, yScale: a.h / 2,
+            ...(a.fill ? { color: hexToRgb(a.fill) } : {}),
             borderColor: hexToRgb(a.color),
             borderWidth: a.lineWidth || 1,
           });
@@ -1302,7 +1461,14 @@ async function savePdf() {
       }
     }
 
-    const out = await pdf.save();
+    return await pdf.save();
+}
+
+async function savePdf() {
+  if (!state.bytes) return;
+  loading.classList.remove("hidden");
+  try {
+    const out = await buildPdfBytes();
     downloadBytes(out, suggestFilename("bearbeitet"));
     showSaveStamp();
     state.dirty = false;
@@ -1314,11 +1480,384 @@ async function savePdf() {
   }
 }
 
+async function saveWithPassword(pw) {
+  if (!state.bytes) return;
+  loading.classList.remove("hidden");
+  try {
+    const out = await buildPdfBytes();
+    const enc = await encryptPdfBytes(out, pw);
+    downloadBytes(enc, suggestFilename("geschützt"));
+    showSaveStamp();
+    state.dirty = false;
+  } catch (err) {
+    console.error(err);
+    alert("Fehler beim Speichern: " + err.message);
+  } finally {
+    loading.classList.add("hidden");
+  }
+}
+
+const CANTOO_URL = "https://cdn.jsdelivr.net/npm/@cantoo/pdf-lib@2.5.0/dist/pdf-lib.min.js";
+let cantooPromise = null;
+
+function loadCantooLib() {
+  if (window.__blattgoldCantoo) return Promise.resolve(window.__blattgoldCantoo);
+  if (!cantooPromise) {
+    cantooPromise = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = CANTOO_URL;
+      script.onload = () => resolve(window.PDFLib);
+      script.onerror = () => reject(new Error("Schutz-Bibliothek konnte nicht geladen werden (offline?)"));
+      document.head.appendChild(script);
+    }).then((lib) => {
+      window.__blattgoldCantoo = lib;
+      window.PDFLib = PDFLib; /* globales pdf-lib wiederherstellen */
+      return lib;
+    }).catch((err) => {
+      cantooPromise = null;
+      throw err;
+    });
+  }
+  return cantooPromise;
+}
+
+async function encryptPdfBytes(bytes, password) {
+  const lib = await loadCantooLib();
+  const doc = await lib.PDFDocument.load(bytes);
+  await doc.encrypt({
+    userPassword: password,
+    ownerPassword: password,
+    permissions: { printing: "highResolution", copying: false, modifying: false },
+  });
+  return await doc.save();
+}
+
 function escapeWinAnsi(s) {
   return s.replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"')
           .replace(/\u2013|\u2014/g, "-").replace(/\u2026/g, "...")
           .replace(/\u20AC/g, "EUR")
           .replace(/[^\x00-\xFF]/g, "");
+}
+
+/* ---------- Echtes Schwärzen: Text aus dem Content-Stream entfernen ---------- */
+
+/* Matrix-Multiplikation (Spaltenvektor-Konvention): Ergebnis = m × n */
+function matMul(m, n) {
+  return [
+    m[0] * n[0] + m[2] * n[1],
+    m[1] * n[0] + m[3] * n[1],
+    m[0] * n[2] + m[2] * n[3],
+    m[1] * n[2] + m[3] * n[3],
+    m[0] * n[4] + m[2] * n[5] + m[4],
+    m[1] * n[4] + m[3] * n[5] + m[5],
+  ];
+}
+
+function matPoint(m, x, y) {
+  return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+}
+
+function bytesToLatin1(bytes) {
+  let s = "";
+  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+  return s;
+}
+
+function latin1ToBytes(s) {
+  const b = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i) & 0xff;
+  return b;
+}
+
+async function inflateData(bytes) {
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+async function deflateData(bytes) {
+  const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream("deflate"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+/* Durchläuft einen Content-Stream und entfernt Textanzeige-Operatoren (Tj, TJ, ', "),
+   deren Position in einem der Schwärzungs-Rechtecke liegt. Gibt den neuen Stream zurück. */
+function scrubContentText(text, rects) {
+  const isWhite = (c) => c === " " || c === "\n" || c === "\r" || c === "\t" || c === "\f" || c === "\0";
+  const isDelim = (c) => "[]<>(){}%/".indexOf(c) >= 0;
+  let pos = 0;
+  const n = text.length;
+
+  function readToken() {
+    while (pos < n && isWhite(text[pos])) pos++;
+    if (pos >= n) return null;
+    const start = pos;
+    const c = text[pos];
+    if (c === "(") {
+      let depth = 1, j = pos + 1, raw = "(";
+      while (j < n && depth > 0) {
+        const ch = text[j];
+        raw += ch;
+        if (ch === "\\") {
+          if (j + 1 < n) { raw += text[j + 1]; j += 2; continue; }
+        } else if (ch === "(") depth++;
+        else if (ch === ")") depth--;
+        j++;
+      }
+      pos = j;
+      return { kind: "string", raw, start };
+    }
+    if (c === "<" && text[pos + 1] === "<") {
+      let depth = 0, j = pos;
+      while (j < n) {
+        if (text[j] === "<" && text[j + 1] === "<") { depth++; j += 2; continue; }
+        if (text[j] === ">" && text[j + 1] === ">") { depth--; j += 2; if (!depth) break; continue; }
+        if (text[j] === "\\") j++;
+        j++;
+      }
+      pos = j;
+      return { kind: "dict", raw: text.slice(start, j), start };
+    }
+    if (c === "<") {
+      let j = text.indexOf(">", pos + 1);
+      if (j < 0) j = n;
+      pos = j + 1;
+      return { kind: "string", raw: text.slice(start, pos), start };
+    }
+    if (c === "[") {
+      let depth = 0, j = pos;
+      while (j < n) {
+        const ch = text[j];
+        if (ch === "\\") { j += 2; continue; }
+        if (ch === "(") {
+          let d = 1;
+          j++;
+          while (j < n && d > 0) {
+            if (text[j] === "\\") { j += 2; continue; }
+            if (text[j] === "(") d++;
+            else if (text[j] === ")") d--;
+            j++;
+          }
+          continue;
+        }
+        if (ch === "[") depth++;
+        else if (ch === "]") { depth--; j++; if (!depth) break; continue; }
+        j++;
+      }
+      pos = j;
+      return { kind: "array", raw: text.slice(start, j), start };
+    }
+    if (c === "/") {
+      let j = pos + 1;
+      while (j < n && !isWhite(text[j]) && !isDelim(text[j])) j++;
+      pos = j;
+      return { kind: "name", raw: text.slice(start, j), start };
+    }
+    if (/[+\-.0-9]/.test(c)) {
+      let j = pos + 1;
+      while (j < n && /[+\-.eE0-9]/.test(text[j])) j++;
+      pos = j;
+      return { kind: "number", raw: text.slice(start, j), start, value: parseFloat(text.slice(start, j)) };
+    }
+    let j = pos;
+    while (j < n && !isWhite(text[j]) && !isDelim(text[j])) j++;
+    pos = j;
+    return { kind: "keyword", raw: text.slice(start, j), start };
+  }
+
+  const inRects = (px, py) => rects.some(
+    (r) => px >= r.x0 - 1 && px <= r.x1 + 1 && py >= r.y0 - 1 && py <= r.y1 + 1
+  );
+
+  let out = "";
+  let operand = [];
+  let ctm = [1, 0, 0, 1, 0, 0];
+  const gstack = [];
+  let tm = [1, 0, 0, 1, 0, 0];
+  let tlm = [1, 0, 0, 1, 0, 0];
+  let leading = 0;
+  let fontSize = 0;
+
+  const flush = (op) => {
+    out += (operand.length ? operand.join(" ") + " " : "") + op + "\n";
+    operand = [];
+  };
+
+  let tok;
+  while ((tok = readToken()) !== null) {
+    if (tok.kind !== "keyword") { operand.push(tok.raw); continue; }
+    const op = tok.raw;
+
+    if (op === "BI") {
+      /* Inline-Bild unangetastet durchreichen (bis ID … EI) */
+      let j = text.indexOf("ID", tok.start);
+      let end = -1;
+      if (j >= 0) {
+        j += 2;
+        if (j < n) j++;
+        while (j < n) {
+          if (text[j] === "E" && (j + 1 >= n || isWhite(text[j + 1]))) { end = j; break; }
+          j++;
+        }
+      }
+      if (end < 0) end = n;
+      out += text.slice(tok.start, Math.min(end + 2, n)) + "\n";
+      operand = [];
+      pos = Math.min(end + 2, n);
+      continue;
+    }
+
+    if (op === "q") {
+      gstack.push({ ctm, tm, tlm, leading, fontSize });
+      flush(op);
+      continue;
+    }
+    if (op === "Q") {
+      const s = gstack.pop();
+      if (s) { ctm = s.ctm; tm = s.tm; tlm = s.tlm; leading = s.leading; fontSize = s.fontSize; }
+      flush(op);
+      continue;
+    }
+    if (op === "cm") {
+      const v = operand.map(Number);
+      if (v.length >= 6 && v.every((x) => !Number.isNaN(x))) ctm = matMul(v.slice(-6), ctm);
+      flush(op);
+      continue;
+    }
+    if (op === "BT") {
+      tm = [1, 0, 0, 1, 0, 0];
+      tlm = tm.slice();
+      flush(op);
+      continue;
+    }
+    if (op === "ET") {
+      flush(op);
+      continue;
+    }
+    if (op === "Tf") {
+      const v = operand.map(Number).filter((x) => !Number.isNaN(x));
+      if (v.length) fontSize = v[v.length - 1];
+      flush(op);
+      continue;
+    }
+    if (op === "Tm") {
+      const v = operand.map(Number);
+      if (v.length >= 6 && v.slice(-6).every((x) => !Number.isNaN(x))) {
+        tm = v.slice(-6);
+        tlm = tm.slice();
+      }
+      flush(op);
+      continue;
+    }
+    if (op === "Td" || op === "TD") {
+      const v = operand.map(Number);
+      if (v.length >= 2 && !v.slice(-2).some(Number.isNaN)) {
+        const tx = v[v.length - 2], ty = v[v.length - 1];
+        if (op === "TD") leading = -ty;
+        tlm = matMul([1, 0, 0, 1, tx, ty], tlm);
+        tm = tlm.slice();
+      }
+      flush(op);
+      continue;
+    }
+    if (op === "T*") {
+      tlm = matMul([1, 0, 0, 1, 0, -leading], tlm);
+      tm = tlm.slice();
+      flush(op);
+      continue;
+    }
+
+    if (op === "Tj" || op === "TJ" || op === "'" || op === '"') {
+      if (op === "'" || op === '"') {
+        tlm = matMul([1, 0, 0, 1, 0, -leading], tlm);
+        tm = tlm.slice();
+      }
+      let chars = 0;
+      if (op === "TJ") {
+        const joined = operand.join(" ");
+        const re = /\((?:\\.|[^\\)])*\)|<[0-9A-Fa-f\s]*>/g;
+        let m2;
+        while ((m2 = re.exec(joined)) !== null) {
+          chars += m2[0][0] === "(" ? m2[0].length - 2 : Math.floor((m2[0].length - 2) / 2);
+        }
+      } else {
+        for (const t of operand) {
+          if (t[0] === "(") chars += t.length - 2;
+          else if (t[0] === "<") chars += Math.floor((t.length - 2) / 2);
+        }
+      }
+      const etm = matMul(ctm, tm);
+      const origin = matPoint(etm, 0, 0);
+      const ex = matPoint(etm, 1, 0);
+      const len = Math.hypot(ex[0] - origin[0], ex[1] - origin[1]) || 1;
+      const ux = (ex[0] - origin[0]) / len, uy = (ex[1] - origin[1]) / len;
+      const est = chars * Math.max(fontSize, 1) * 0.55;
+      const drop =
+        inRects(origin[0], origin[1]) ||
+        inRects(origin[0] + ux * est * 0.5, origin[1] + uy * est * 0.5);
+      if (drop) operand = [];
+      else flush(op);
+      continue;
+    }
+
+    flush(op);
+  }
+  if (operand.length) out += operand.join(" ") + "\n";
+  return out;
+}
+
+/* Entfernt Text in den Schwärzungs-Rechtecken aus dem Content-Stream der Seite.
+   rects: [{ x0, x1, y0, y1 }] in PDF-Koordinaten. Gibt true zurück, wenn geändert. */
+async function redactPageTexts(pdf, pageIndex, rects) {
+  const { PDFName, PDFRef, PDFArray, PDFRawStream } = PDFLib;
+  const page = pdf.getPages()[pageIndex];
+  if (!page) return false;
+  const context = pdf.context;
+  const node = page.node;
+  let contents;
+  try { contents = node.get(PDFName.of("Contents")); } catch { return false; }
+  if (!contents) return false;
+
+  let refs = [];
+  if (contents instanceof PDFRef) refs = [contents];
+  else if (contents instanceof PDFArray) {
+    for (let k = 0; k < contents.size(); k++) refs.push(contents.get(k));
+  } else return false;
+
+  let combined = "";
+  for (const ref of refs) {
+    const stream = context.lookup(ref);
+    if (!stream || !stream.dict || stream.contents === undefined) return false;
+    const filter = stream.dict.get(PDFName.of("Filter"));
+    let needsFlate = false;
+    if (filter) {
+      const names = filter instanceof PDFArray
+        ? filter.asArray().map((f) => (typeof f.asString === "function" ? f.asString() : String(f)))
+        : [typeof filter.asString === "function" ? filter.asString() : String(filter)];
+      for (const nm of names) {
+        if (nm.includes("FlateDecode")) needsFlate = true;
+        else if (nm.includes("Decode") || nm.includes("Crypt")) return false;
+      }
+    }
+    let bytes = stream.contents;
+    if (needsFlate) {
+      try { bytes = await inflateData(bytes); }
+      catch { return false; }
+    }
+    combined += bytesToLatin1(bytes);
+  }
+
+  let scrubbed;
+  try { scrubbed = scrubContentText(combined, rects); }
+  catch { return false; }
+  if (scrubbed === combined) return false;
+
+  const deflated = await deflateData(latin1ToBytes(scrubbed));
+  const dict = context.obj({ Filter: "FlateDecode", Length: deflated.length });
+  const newStream = PDFRawStream.of(dict, deflated);
+  const newRef = context.nextRef();
+  context.assign(newRef, newStream);
+  node.set(PDFName.of("Contents"), newRef);
+  return true;
 }
 
 function suggestFilename(suffix) {
@@ -1368,6 +1907,7 @@ function downloadBytes(bytes, filename) {
 /* ---------- Seitenoperationen (sofort wirksam, pdf-lib) ---------- */
 
 async function rebuildPdf(op) {
+  pushPageSnapshot();
   loading.classList.remove("hidden");
   try {
     const src = await PDFDocument.load(state.bytes, { ignoreEncryption: true });
@@ -1445,13 +1985,14 @@ async function rebuildPdf(op) {
 
 async function renderThumbs() {
   thumbList.innerHTML = "";
+  if (thumbObserver) thumbObserver.disconnect();
+  const items = [];
   for (let i = 0; i < state.pdfDoc.numPages; i++) {
     const page = await state.pdfDoc.getPage(i + 1);
     const viewport = page.getViewport({ scale: 0.25 });
     const canvas = document.createElement("canvas");
     canvas.width = Math.floor(viewport.width);
     canvas.height = Math.floor(viewport.height);
-    await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
 
     const wrap = document.createElement("div");
     wrap.className = "thumb" + (i === state.currentPage ? " active" : "");
@@ -1515,7 +2056,27 @@ async function renderThumbs() {
     });
 
     thumbList.appendChild(wrap);
+    items.push({ wrap, page, viewport, canvas, i, done: false });
   }
+
+  thumbObserver = new IntersectionObserver(
+    (entries) => {
+      for (const en of entries) {
+        if (!en.isIntersecting) continue;
+        const rec = items.find((r) => r.wrap === en.target);
+        if (rec && !rec.done) {
+          rec.done = true;
+          thumbObserver.unobserve(rec.wrap);
+          rec.page
+            .render({ canvasContext: rec.canvas.getContext("2d"), viewport: rec.viewport })
+            .promise
+            .catch((err) => console.warn("Thumbnail fehlgeschlagen:", err));
+        }
+      }
+    },
+    { root: thumbList, rootMargin: "400px 0px" }
+  );
+  items.forEach((r) => thumbObserver.observe(r.wrap));
 }
 
 function updateThumbBadge(pageIndex) {
@@ -1551,7 +2112,7 @@ function updatePageLabel() {
 
 function setTool(tool) {
   const prevSel = setSelection(null);
-  if (prevSel) redrawOverlay(prevSel.page);
+  if (prevSel) new Set(prevSel.map((s) => s.page)).forEach((p) => redrawOverlay(p));
   state.tool = tool;
   document.querySelectorAll(".tool").forEach((b) =>
     b.classList.toggle("active", b.dataset.tool === tool));
@@ -1572,6 +2133,16 @@ document.querySelectorAll(".tool").forEach((btn) =>
 
 $("colorPicker").addEventListener("input", (e) => { state.color = e.target.value; });
 $("sizePicker").addEventListener("change", (e) => { state.size = +e.target.value; });
+$("fillPicker").addEventListener("input", (e) => { state.fillColor = e.target.value; });
+$("btnFillToggle").addEventListener("click", (e) => {
+  state.fillOn = !state.fillOn;
+  e.currentTarget.setAttribute("aria-pressed", String(state.fillOn));
+  e.currentTarget.classList.toggle("active", state.fillOn);
+});
+$("lineWidth").addEventListener("input", (e) => {
+  state.lineWidth = +e.target.value;
+  $("lineWidthVal").textContent = e.target.value + " px";
+});
 
 $("btnZoomIn").addEventListener("click", () => zoom(0.2));
 $("btnZoomOut").addEventListener("click", () => zoom(-0.2));
@@ -1607,7 +2178,7 @@ document.addEventListener("keydown", (e) => {
   const map = {
     "1": "select", "2": "text", "3": "draw", "4": "highlight", "5": "whiteout",
     "6": "rect", "7": "line", "8": "arrow", "9": "ellipse", "0": "image",
-    "u": "signature", "U": "signature",
+    "u": "signature", "U": "signature", "r": "redact", "R": "redact",
   };
   if (map[e.key]) {
     if (map[e.key] === "signature" && !state.signatureDataUrl) openSignatureModal();
@@ -1618,54 +2189,79 @@ document.addEventListener("keydown", (e) => {
       $("signatureModal").classList.add("hidden");
       sigCallback = null;
     }
+    if (!$("protectModal").classList.contains("hidden")) {
+      $("protectModal").classList.add("hidden");
+    }
     state.pendingImage = null;
     setTool("select");
   }
-  if ((e.key === "Delete" || e.key === "Backspace") && state.sel) {
+  if ((e.key === "Delete" || e.key === "Backspace") && state.sel.length) {
     e.preventDefault();
-    const { page, idx } = state.sel;
-    const anns = state.pageAnnotations[page];
-    if (anns && anns[idx]) {
-      const a = anns[idx];
-      if (a.type === "text" && a.pair !== undefined) {
-        const wi = anns.findIndex((w) => w.type === "whiteout" && w.pair === a.pair);
-        if (wi >= 0) anns.splice(wi, 1);
+    const pages = new Set(state.sel.map((s) => s.page));
+    for (const page of pages) {
+      const anns = state.pageAnnotations[page];
+      if (!anns) continue;
+      const doomed = new Set(
+        state.sel.filter((s) => s.page === page).map((s) => s.idx)
+      );
+      for (const idx of [...doomed]) {
+        const a = anns[idx];
+        if (!a) continue;
+        if (a.pair !== undefined) {
+          const wi = anns.findIndex((w) => w !== a && w.pair === a.pair);
+          if (wi >= 0) doomed.add(wi);
+        }
       }
-      const ti = anns.indexOf(a);
-      if (ti >= 0) anns.splice(ti, 1);
-      setSelection(null);
+      const sorted = [...doomed].sort((x, y) => y - x);
+      for (const idx of sorted) anns.splice(idx, 1);
       redrawOverlay(page);
       updateThumbBadge(page);
-      state.dirty = true;
-      pushHistory();
     }
+    setSelection([]);
+    state.dirty = true;
+    pushHistory();
   }
-  if (state.sel && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) {
+  if (state.sel.length && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) {
     e.preventDefault();
     const step = e.shiftKey ? 10 : 1;
     const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
     const dy = e.key === "ArrowUp" ? step : e.key === "ArrowDown" ? -step : 0;
-    const a = state.pageAnnotations[state.sel.page] && state.pageAnnotations[state.sel.page][state.sel.idx];
-    if (a) {
-      movePaired(state.sel.page, a, dx, dy);
-      redrawOverlay(state.sel.page);
-      state.dirty = true;
-      pushHistoryCoalesced(`nudge:${state.sel.page}:${state.sel.idx}`);
+    const pages = new Set(state.sel.map((s) => s.page));
+    for (const page of pages) {
+      for (const s of state.sel) {
+        if (s.page !== page) continue;
+        const a = state.pageAnnotations[page] && state.pageAnnotations[page][s.idx];
+        if (a) movePaired(page, a, dx, dy);
+      }
+      redrawOverlay(page);
     }
+    state.dirty = true;
+    pushHistoryCoalesced(`nudge:${[...pages].join(",")}`);
   }
   const mod = e.ctrlKey || e.metaKey;
-  if (mod && e.key.toLowerCase() === "d" && state.sel) {
+  if (mod && e.key.toLowerCase() === "d" && state.sel.length) {
     e.preventDefault();
-    const { page, idx } = state.sel;
-    const src = state.pageAnnotations[page] && state.pageAnnotations[page][idx];
-    if (src && src.type !== "whiteout") {
-      const clone = JSON.parse(JSON.stringify(src));
-      if (clone.pair !== undefined) delete clone.pair;
-      moveAnnotation(clone, 10, -10);
-      state.pageAnnotations[page].splice(idx + 1, 0, clone);
-      setSelection({ page, idx: idx + 1 });
+    const pages = new Set(state.sel.map((s) => s.page));
+    const newSel = [];
+    for (const page of pages) {
+      const anns = state.pageAnnotations[page];
+      if (!anns) continue;
+      const srcs = state.sel.filter((s) => s.page === page).map((s) => ({ s, a: anns[s.idx] })).filter((x) => x.a && x.a.type !== "whiteout");
+      if (!srcs.length) continue;
+      let insertAt = Math.max(...srcs.map((x) => x.s.idx)) + 1;
+      for (const { a } of srcs) {
+        const clone = JSON.parse(JSON.stringify(a));
+        if (clone.pair !== undefined) delete clone.pair;
+        moveAnnotation(clone, 10, -10);
+        anns.splice(insertAt, 0, clone);
+        newSel.push({ page, idx: insertAt });
+        insertAt++;
+      }
       redrawOverlay(page);
       updateThumbBadge(page);
+    }
+    if (newSel.length) {
+      setSelection(newSel);
       state.dirty = true;
       pushHistory();
     }
@@ -1699,6 +2295,21 @@ $("btnOpenEmpty").addEventListener("click", () => fileInput.click());
 $("btnNew").addEventListener("click", newBlankPdf);
 $("btnNewEmpty").addEventListener("click", newBlankPdf);
 $("btnSave").addEventListener("click", savePdf);
+$("btnProtect").addEventListener("click", () => {
+  if (!state.bytes) { alert("Bitte zuerst eine PDF öffnen."); return; }
+  $("pw1").value = "";
+  $("pw2").value = "";
+  $("protectModal").classList.remove("hidden");
+  $("pw1").focus();
+});
+$("btnProtectCancel").addEventListener("click", () => $("protectModal").classList.add("hidden"));
+$("btnProtectOk").addEventListener("click", () => {
+  const p1 = $("pw1").value, p2 = $("pw2").value;
+  if (!p1) { alert("Bitte ein Passwort eingeben."); return; }
+  if (p1 !== p2) { alert("Die Passwörter stimmen nicht überein."); return; }
+  $("protectModal").classList.add("hidden");
+  saveWithPassword(p1);
+});
 $("btnMerge").addEventListener("click", () => {
   if (!state.bytes) { alert("Bitte zuerst eine PDF öffnen."); return; }
   mergeInput.click();

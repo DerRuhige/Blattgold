@@ -243,6 +243,36 @@ body {
   cursor: pointer;
 }
 
+#fillPicker {
+  width: 30px;
+  height: 30px;
+  padding: 2px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  cursor: pointer;
+}
+
+#lineWidth { width: 84px; accent-color: var(--accent); }
+
+.btn[aria-pressed="true"],
+#btnFillToggle.active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: #EFF6FF;
+}
+
+.protect-fields { flex-direction: column; gap: 10px; }
+.protect-fields label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.protect-fields input {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  padding: 6px 8px;
+  font-family: var(--font);
+}
+
 #sizePicker, #aiKeyInput, #aiInput, #searchInput, .export-row input, select {
   background: var(--surface);
   color: var(--text);

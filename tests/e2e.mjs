@@ -1,0 +1,354 @@
+/* Blattgold E2E-Suite: startet einen lokalen Server, treibt die App in
+   Headless-Chromium und prüft die Kernfunktionen inklusive Schwärzen,
+   Passwortschutz, Multi-Select, Seiten-Undo und Lazy-Rendering. */
+import http from "http";
+import { readFile, mkdir, writeFile } from "fs/promises";
+import { extname, join, dirname } from "path";
+import { fileURLToPath } from "url";
+import { chromium } from "playwright";
+import pdfLib from "pdf-lib";
+const { PDFDocument, StandardFonts, rgb, degrees } = pdfLib;
+import { createRequire } from "module";
+
+const require = createRequire(import.meta.url);
+const pdfjs = require("pdfjs-dist/legacy/build/pdf.js");
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const root = join(__dirname, "..");
+const tmp = join(__dirname, ".tmp");
+const PORT = 8791;
+
+/* ---------- Test-PDFs erzeugen ---------- */
+
+async function generateFixtures() {
+  await mkdir(tmp, { recursive: true });
+
+  const stress = await PDFDocument.create();
+  const helv = await stress.embedFont(StandardFonts.Helvetica);
+  const times = await stress.embedFont(StandardFonts.TimesRoman);
+  const p1 = stress.addPage([595, 842]);
+  for (let l = 0; l < 10; l++) {
+    p1.drawText(`Linke Spalte Zeile ${l + 1}`, { x: 60, y: 760 - l * 22, size: 12, font: helv });
+    p1.drawText(`Rechte Spalte Zeile ${l + 1}`, { x: 380, y: 760 - l * 22, size: 12, font: helv });
+  }
+  const p2 = stress.addPage([595, 842]);
+  p2.setRotation(degrees(90));
+  p2.drawText("Gedrehte Seite Titel", { x: 60, y: 760, size: 20, font: times });
+  const p3 = stress.addPage([595, 842]);
+  p3.drawText("Schraeg stehender Text", { x: 100, y: 500, size: 16, font: helv, rotate: degrees(30) });
+  p3.drawText("Normaler Text darunter", { x: 100, y: 300, size: 12, font: helv });
+  await writeFile(join(tmp, "stress.pdf"), await stress.save());
+
+  const fat = await PDFDocument.create();
+  const h = await fat.embedFont(StandardFonts.Helvetica);
+  const hb = await fat.embedFont(StandardFonts.HelveticaBold);
+  const fp = fat.addPage([595, 842]);
+  fp.drawText("Normaler Text", { x: 60, y: 700, size: 14, font: h, color: rgb(0.12, 0.12, 0.12) });
+  fp.drawText("Fetter Text", { x: 60, y: 660, size: 14, font: hb, color: rgb(0.05, 0.05, 0.05) });
+  await writeFile(join(tmp, "colortest2.pdf"), await fat.save());
+
+  const big = await PDFDocument.create();
+  const bh = await big.embedFont(StandardFonts.Helvetica);
+  for (let i = 0; i < 40; i++) {
+    const p = big.addPage([595, 842]);
+    p.drawText(`Seite ${i + 1} Inhalt`, { x: 60, y: 400, size: 20, font: bh });
+  }
+  await writeFile(join(tmp, "big.pdf"), await big.save());
+}
+
+/* ---------- Statischer Server ---------- */
+
+const mime = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".pdf": "application/pdf" };
+const server = http.createServer(async (req, res) => {
+  let p = decodeURIComponent(req.url.split("?")[0]);
+  if (p === "/") p = "/index.html";
+  try {
+    const data = await readFile(join(root, p));
+    res.writeHead(200, { "Content-Type": mime[extname(p)] || "application/octet-stream" });
+    res.end(data);
+  } catch {
+    res.writeHead(404);
+    res.end("404");
+  }
+});
+
+/* ---------- Prüf-Hilfen ---------- */
+
+let passed = 0;
+let failed = 0;
+function check(name, ok, detail = "") {
+  if (ok) passed++;
+  else failed++;
+  console.log(`${ok ? "OK  " : "FAIL"} ${name}${detail ? " — " + detail : ""}`);
+}
+
+async function extractText(file, password) {
+  const data = new Uint8Array(await readFile(file));
+  const doc = await pdfjs.getDocument({ data, password, verbosity: 0 }).promise;
+  const out = [];
+  for (let i = 1; i <= doc.numPages; i++) {
+    const tc = await (await doc.getPage(i)).getTextContent();
+    out.push(tc.items.map((it) => it.str).join(" "));
+  }
+  return out.join("\n");
+}
+
+function inflateAllStreams(buf) {
+  const zlib = require("zlib");
+  const s = buf.toString("latin1");
+  const re = /stream\r?\n/g;
+  let m, cs = "";
+  while ((m = re.exec(s)) !== null) {
+    const start = m.index + m[0].length;
+    const end = buf.indexOf("endstream", start);
+    if (end < 0) continue;
+    try { cs += zlib.inflateSync(buf.subarray(start, end)).toString("latin1") + "\n"; } catch { /* kein Flate */ }
+  }
+  return cs;
+}
+
+/* ---------- Suite ---------- */
+
+(async () => {
+  await generateFixtures();
+  await new Promise((r) => server.listen(PORT, r));
+
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  let jsErrors = 0;
+  page.on("pageerror", (e) => { jsErrors++; console.log("PAGEERROR:", e.message); });
+
+  await page.goto(`http://localhost:${PORT}/`, { waitUntil: "networkidle" });
+  await page.setInputFiles("#fileInput", join(tmp, "stress.pdf"));
+  await page.waitForTimeout(2500);
+
+  const saveB64 = () => page.evaluate(async () => {
+    const bytes = await buildPdfBytes();
+    let s = "";
+    for (let i = 0; i < bytes.length; i += 8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 8000));
+    return btoa(s);
+  });
+
+  /* 1) Schwärzen: UI-Zug + Text wirklich aus der Datei entfernen */
+  await page.click('.tool[data-tool="redact"]');
+  const box = await page.locator('.page-wrap[data-page-index="0"]').boundingBox();
+  const region = await page.evaluate(async () => {
+    const lines = await getTextItems(0);
+    const hit = lines.find((l) => l.text.includes("Rechte Spalte Zeile 5"));
+    const p = await state.pdfDoc.getPage(1);
+    const viewport = p.getViewport({ scale: state.scale });
+    const [x1, y1] = viewport.convertToViewportPoint(hit.x - 3, hit.y + hit.fs * 1.1);
+    const [x2, y2] = viewport.convertToViewportPoint(hit.x + hit.w + 3, hit.y - hit.fs * 0.35);
+    return { x1: Math.round(x1), y1: Math.round(y1), x2: Math.round(x2), y2: Math.round(y2) };
+  });
+  await page.mouse.move(box.x + region.x1, box.y + region.y1);
+  await page.mouse.down();
+  await page.mouse.move(box.x + region.x2, box.y + region.y2, { steps: 4 });
+  await page.mouse.up();
+  await page.waitForTimeout(200);
+  const redactAnns = await page.evaluate(() => state.pageAnnotations[0].filter((a) => a.type === "redact"));
+  check("Redact: Annotation erzeugt", redactAnns.length === 1 && redactAnns[0].color === "#000000");
+
+  await page.evaluate(async () => {
+    const lines = await getTextItems(0);
+    const hit = lines.find((l) => l.text.includes("Linke Spalte Zeile 1"));
+    state.pageAnnotations[0].push({ type: "redact", x: hit.x - 2, y: hit.y - hit.fs * 0.35, w: hit.w + 4, h: hit.fs * 1.4, color: "#000000" });
+  });
+  const redactedFile = join(tmp, "redacted.pdf");
+  await writeFile(redactedFile, Buffer.from(await saveB64(), "base64"));
+  const txt = await extractText(redactedFile);
+  const gone = !/Linke Spalte Zeile 1(?!\d)/.test(txt) && !/Rechte Spalte Zeile 5(?!\d)/.test(txt);
+  const kept = txt.includes("Rechte Spalte Zeile 6") && txt.includes("Linke Spalte Zeile 2") && txt.includes("Gedrehte Seite Titel");
+  check("Redact: Text aus Content-Stream entfernt", gone && kept, `entfernt=${gone}, Rest erhalten=${kept}`);
+
+  /* 2) Füllfarbe + Strichstärke */
+  await page.click("#btnFillToggle");
+  await page.evaluate(() => { state.fillColor = "#FF0000"; });
+  await page.click('.tool[data-tool="rect"]');
+  await page.mouse.move(box.x + 100, box.y + 100);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 220, box.y + 160, { steps: 3 });
+  await page.mouse.up();
+  await page.evaluate(() => {
+    state.lineWidth = 5;
+    const el = document.getElementById("lineWidth");
+    el.value = "5";
+    el.dispatchEvent(new Event("input"));
+  });
+  await page.click('.tool[data-tool="line"]');
+  await page.mouse.move(box.x + 300, box.y + 100);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 400, box.y + 150, { steps: 3 });
+  await page.mouse.up();
+  await page.waitForTimeout(200);
+  const shapeInfo = await page.evaluate(() => {
+    const anns = state.pageAnnotations[0];
+    return {
+      fill: (anns.filter((a) => a.type === "rect").pop() || {}).fill,
+      lw: (anns.filter((a) => a.type === "line").pop() || {}).lineWidth,
+    };
+  });
+  check("Formen: Füllfarbe + Strichstärke übernommen", shapeInfo.fill === "#FF0000" && shapeInfo.lw === 5, JSON.stringify(shapeInfo));
+  const shapeFile = join(tmp, "shapes.pdf");
+  await writeFile(shapeFile, Buffer.from(await saveB64(), "base64"));
+  const cs = inflateAllStreams(await readFile(shapeFile));
+  check("Formen: Füllung + Linienbreite im PDF", cs.includes("1 0 0 rg") && /\b5 w\b/.test(cs));
+
+  /* 3) Mehrfachauswahl */
+  await page.evaluate(() => {
+    state.pageAnnotations[0].push(
+      { type: "text", x: 100, y: 700, text: "AAA", size: 12, color: "#000000", family: "sans", bold: false },
+      { type: "text", x: 100, y: 650, text: "BBB", size: 12, color: "#000000", family: "sans", bold: false }
+    );
+    redrawOverlay(0);
+    setSelection([
+      { page: 0, idx: state.pageAnnotations[0].length - 2 },
+      { page: 0, idx: state.pageAnnotations[0].length - 1 },
+    ]);
+    redrawOverlay(0);
+  });
+  const beforeMove = await page.evaluate(() => JSON.stringify(state.pageAnnotations[0].slice(-2)));
+  await page.keyboard.press("ArrowRight");
+  await page.waitForTimeout(150);
+  const afterMove = await page.evaluate(() => JSON.stringify(state.pageAnnotations[0].slice(-2)));
+  check("Multi-Select: gemeinsames Verschieben", beforeMove !== afterMove);
+  await page.keyboard.press("Delete");
+  await page.waitForTimeout(150);
+  const remaining = await page.evaluate(() =>
+    state.pageAnnotations[0].filter((a) => a.type === "text" && (a.text === "AAA" || a.text === "BBB")).length
+  );
+  check("Multi-Select: gemeinsames Löschen", remaining === 0);
+
+  /* 4) Undo/Redo für Seitenoperationen */
+  const n0 = await page.evaluate(() => state.pdfDoc.numPages);
+  await page.evaluate(() => rebuildPdf({ kind: "delete", index: 1 }));
+  await page.waitForTimeout(2500);
+  const n1 = await page.evaluate(() => state.pdfDoc.numPages);
+  await page.keyboard.press("Control+z");
+  await page.waitForTimeout(2500);
+  const n2 = await page.evaluate(() => state.pdfDoc.numPages);
+  await page.keyboard.press("Control+y");
+  await page.waitForTimeout(2500);
+  const n3 = await page.evaluate(() => state.pdfDoc.numPages);
+  check("Seiten-Undo/Redo", n0 === 3 && n1 === 2 && n2 === 3 && n3 === 2, `${n0}→${n1}→${n2}→${n3}`);
+
+  /* 5) Passwortschutz */
+  const encB64 = await page.evaluate(async () => {
+    const bytes = await buildPdfBytes();
+    const enc = await encryptPdfBytes(bytes, "test123");
+    let s = "";
+    for (let i = 0; i < enc.length; i += 8000) s += String.fromCharCode.apply(null, enc.subarray(i, i + 8000));
+    return btoa(s);
+  });
+  const encFile = join(tmp, "protected.pdf");
+  await writeFile(encFile, Buffer.from(encB64, "base64"));
+  let pwOk = false, pwBlocked = false;
+  try {
+    const doc = await pdfjs.getDocument({ data: new Uint8Array(await readFile(encFile)), password: "test123", verbosity: 0 }).promise;
+    pwOk = doc.numPages > 0;
+  } catch { pwOk = false; }
+  try {
+    await pdfjs.getDocument({ data: new Uint8Array(await readFile(encFile)), verbosity: 0 }).promise;
+  } catch (e) { pwBlocked = /password/i.test(e.message || ""); }
+  check("Passwortschutz: öffnet mit Passwort, blockiert ohne", pwOk && pwBlocked);
+
+  /* 6) Lazy-Rendering bei großen Dokumenten */
+  await page.setInputFiles("#fileInput", join(tmp, "big.pdf"));
+  await page.waitForTimeout(3000);
+  const lazy1 = await page.evaluate(() => {
+    const wraps = [...document.querySelectorAll(".page-wrap")];
+    const far = wraps[25].querySelector("canvas");
+    const d = far.getContext("2d").getImageData(0, 0, far.width, far.height).data;
+    let nonWhite = 0;
+    for (let i = 0; i < d.length; i += 400) if (d[i] < 250) nonWhite++;
+    return { total: wraps.length, farNonWhite: nonWhite };
+  });
+  check("Lazy-Rendering: entfernte Seiten initially leer", lazy1.total === 40 && lazy1.farNonWhite === 0, JSON.stringify(lazy1));
+  await page.evaluate(() => {
+    const scroller = document.querySelector("#viewer").parentElement;
+    const wrap = document.querySelector('.page-wrap[data-page-index="25"]');
+    scroller.scrollTop = wrap.offsetTop;
+  });
+  let lazy2 = 0, lazyDiag = null;
+  for (let t = 0; t < 20; t++) {
+    await page.waitForTimeout(500);
+    await page.evaluate((t) => {
+      const scroller = document.querySelector("#viewer").parentElement;
+      const wrap = document.querySelector('.page-wrap[data-page-index="25"]');
+      scroller.scrollTop = wrap.offsetTop + (t % 2 ? 40 : 0);
+    }, t);
+    const res = await page.evaluate(() => {
+      const far = document.querySelector('.page-wrap[data-page-index="25"] canvas');
+      const scroller = document.querySelector("#viewer").parentElement;
+      const wrap = document.querySelector('.page-wrap[data-page-index="25"]');
+      if (!far) return { nonWhite: 0, noCanvas: true };
+      const d = far.getContext("2d").getImageData(0, 0, far.width, far.height).data;
+      let nonWhite = 0;
+      for (let i = 0; i < d.length; i += 400) if (d[i] < 250) nonWhite++;
+      const r = wrap.getBoundingClientRect(), s = scroller.getBoundingClientRect();
+      return { nonWhite, scrollTop: scroller.scrollTop, offsetTop: wrap.offsetTop,
+        wrapTop: r.top, scrollerBottom: s.bottom, wrapH: r.height };
+    });
+    lazy2 = res.nonWhite;
+    lazyDiag = res;
+    if (lazy2 > 0) break;
+  }
+  check("Lazy-Rendering: Seite nach Scroll gerendert", lazy2 > 0, `nonWhite=${lazy2} diag=${JSON.stringify(lazyDiag)}`);
+
+  /* 7) Volltextsuche */
+  await page.keyboard.press("Control+f");
+  let searchCount = 0;
+  for (let t = 0; t < 20; t++) {
+    await page.fill("#searchInput", "");
+    await page.fill("#searchInput", "Inhalt");
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(700);
+    searchCount = await page.evaluate(() => (state.search && state.search.matches.length) || 0);
+    if (searchCount > 0) break;
+  }
+  check("Volltextsuche", searchCount > 0, `Treffer=${searchCount}`);
+
+  /* 8) Text-Ersetzung (Regression) */
+  await page.setInputFiles("#fileInput", join(tmp, "colortest2.pdf"));
+  await page.waitForTimeout(2500);
+  await page.click('.tool[data-tool="text"]');
+  const box2 = await page.locator('.page-wrap[data-page-index="0"]').boundingBox();
+  const vp = await page.evaluate(async () => {
+    const lines = await getTextItems(0);
+    const hit = lines.find((l) => l.text.startsWith("Normaler"));
+    const p = await state.pdfDoc.getPage(1);
+    const viewport = p.getViewport({ scale: state.scale });
+    const [vx, vy] = viewport.convertToViewportPoint(hit.x + hit.w / 2, hit.y + hit.fs * 0.3);
+    return [Math.round(vx), Math.round(vy)];
+  });
+  await page.mouse.click(box2.x + vp[0], box2.y + vp[1]);
+  await page.waitForTimeout(700);
+  const repl = await page.evaluate(() => ({
+    hasWhite: state.pageAnnotations[0].some((a) => a.type === "whiteout"),
+    hasText: state.pageAnnotations[0].some((a) => a.type === "text"),
+  }));
+  const inp = page.locator(".text-input-float");
+  await inp.fill("Normaler X");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(200);
+  check("Text-Ersetzung (Abdeckung + Ersatz)", repl.hasWhite && repl.hasText);
+
+  /* 9) Undo zurück zum Anfang → nicht mehr dirty */
+  for (let i = 0; i < 12; i++) {
+    if (await page.evaluate(() => history.pos === 0)) break;
+    await page.keyboard.press("Control+z");
+    await page.waitForTimeout(120);
+  }
+  const undoState = await page.evaluate(() => ({ pos: history.pos, dirty: state.dirty }));
+  check("Undo bis Anfang: dirty=false", undoState.pos === 0 && undoState.dirty === false, JSON.stringify(undoState));
+
+  check("Keine JS-Fehler", jsErrors === 0, `Fehler=${jsErrors}`);
+
+  await browser.close();
+  server.close();
+  console.log(`\n${passed} OK, ${failed} FAIL`);
+  process.exit(failed ? 1 : 0);
+})().catch((e) => {
+  console.error("SUITE-FEHLER:", e);
+  process.exit(1);
+});

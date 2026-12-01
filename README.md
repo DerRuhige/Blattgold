@@ -10,16 +10,19 @@ Läuft **komplett lokal im Browser**: Deine PDFs werden nie hochgeladen. Kein Se
 |---|---|
 | **Ansehen** | Kontinuierlicher Scroll, Zoom (40–300 %, Strg+Mausrad), auf Seitenbreite einpassen, Seiten-Thumbnails |
 | **Text** | Bestehenden Text durch Klick übernehmen und überarbeiten (Position, Winkel, Größe, Schriftart und Textfarbe bleiben erhalten), neuen Text einfügen (mehrzeilig) |
-| **Markieren & Abdecken** | Textmarker, weiße Abdeckung (Schwärzen visuell) |
-| **Zeichnen** | Freihand, Rechteck, Linie, Pfeil, Ellipse – mit Farb- und Strichstärkewahl |
+| **Markieren & Abdecken** | Textmarker, weiße Abdeckung |
+| **Echtes Schwärzen** | Werkzeug „Schwärzen“ (Taste R): der Text wird beim Speichern wirklich aus dem Content-Stream der Datei entfernt – nicht nur überdeckt |
+| **Passwortschutz** | PDF verschlüsselt mit Passwort speichern („Schutz“-Button) |
+| **Zeichnen** | Freihand, Rechteck, Linie, Pfeil, Ellipse – mit Farb-, Füll- und Strichstärkewahl, Mehrfachauswahl (Shift+Klick) |
 | **Bilder & Unterschrift** | PNG/JPEG einfügen, Unterschrift zeichnen und platzieren |
 | **Seiten** | Drehen, löschen, verschieben, duplizieren, Leerseite einfügen, per Drag & Drop sortieren, Seitenbereich als neue PDF exportieren |
 | **Dokumente** | Mehrere PDFs zusammenführen, neues leeres Dokument anlegen |
 | **Suche** | Volltextsuche mit Treffernavigation (Strg + F) |
-| **Wiederholen/Rückgängig** | Undo/Redo über alle Bearbeitungsschritte (Strg + Z / Strg + Y) |
+| **Wiederholen/Rückgängig** | Undo/Redo über alle Bearbeitungsschritte (Strg + Z / Strg + Y) – inklusive Seitenoperationen |
+| **Große Dokumente** | Seiten und Thumbnails werden erst beim Scrollen gerendert (Lazy Loading) |
 | **KI (optional)** | Mit dem Dokument chatten & zusammenfassen lassen – via Mistral AI |
 
-Tastenkürzel: `1–9`, `0`, `U` Werkzeug wählen · `Esc` Auswahlwerkzeug · `Strg/Cmd + S` Speichern · `Strg/Cmd + O` Öffnen · `Strg/Cmd + F` Suchen · `Strg/Cmd + Z` Rückgängig · `Strg/Cmd + Y` Wiederholen · `Entf` Auswahl löschen · `Pfeiltasten` Auswahl verschieben (mit `Shift` in 10er-Schritten) · `Strg/Cmd + D` Auswahl duplizieren · `Enter` Text bestätigen · `Shift+Enter` Zeilenumbruch im Textfeld.
+Tastenkürzel: `1–9`, `0`, `U`, `R` Werkzeug wählen · `Esc` Auswahlwerkzeug · `Strg/Cmd + S` Speichern · `Strg/Cmd + O` Öffnen · `Strg/Cmd + F` Suchen · `Strg/Cmd + Z` Rückgängig · `Strg/Cmd + Y` Wiederholen · `Entf` Auswahl löschen · `Pfeiltasten` Auswahl verschieben (mit `Shift` in 10er-Schritten) · `Strg/Cmd + D` Auswahl duplizieren · `Enter` Text bestätigen · `Shift+Enter` Zeilenumbruch im Textfeld.
 
 ## Lokal starten
 
@@ -54,5 +57,6 @@ Ohne Schlüssel funktionieren alle Bearbeitungsfunktionen vollständig.
 ## Bekannte Einschränkungen
 
 - Geschützte (passwortverschlüsselte) PDFs können nicht bearbeitet werden.
+- Echtes Schwärzen erfasst den Text im Haupt-Content-Stream; Text in eingebetteten Formular-XObjects (selten) kann nicht entfernt werden. Zur Sicherheit die geschwärzte Datei stichprobenartig prüfen.
 - Annotationen auf gedrehten Seiten (90°/270°) werden beim Speichern ggf. versetzt platziert.
 - Bei sehr großen PDFs (> 100 MB) kann der Browser-Speicher zum Limit werden.
