@@ -1,0 +1,15 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "blattgold",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "/private/tmp/claude-502/-Users-Tobias--claude-spares-spare-gCIHt2/79cbb097-e2f4-4dde-9bc8-27e61dad334c/scratchpad/serve.mjs",
+        "/Users/Tobias/Documents/GitHub/Blattgold",
+        "8093"
+      ],
+      "port": 8093
+    }
+  ]
+}

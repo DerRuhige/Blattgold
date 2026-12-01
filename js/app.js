@@ -33,8 +33,24 @@ const state = {
   formValues: {},  // aktueller Wert je Feldname
   fillOn: false,
   fillColor: "#FDE68A",
+  highlightColor: "#FACC15",
   lineWidth: 2,
 };
+
+/* „dirty“ als Eigenschaft: jede Änderung aktualisiert die Statusanzeige in der Kopfleiste */
+{
+  let dirty = false;
+  Object.defineProperty(state, "dirty", {
+    get: () => dirty,
+    set: (v) => {
+      v = !!v;
+      if (v === dirty) return;
+      dirty = v;
+      updateChrome();
+    },
+    enumerable: true,
+  });
+}
 
 let dragThumb = null; // Seitenbild, das gerade per Drag & Drop sortiert wird
 
@@ -49,6 +65,7 @@ function snap() {
 function resetHistory() {
   history.stack = [snap()];
   history.pos = 0;
+  updateChrome();
 }
 
 function pushHistory() {
@@ -56,6 +73,7 @@ function pushHistory() {
   history.stack.push(snap());
   if (history.stack.length > 60) history.stack.shift();
   history.pos = history.stack.length - 1;
+  updateChrome();
 }
 
 /* ---------- Undo für Seitenoperationen (Byte-Snapshots) ---------- */
@@ -70,6 +88,11 @@ function pushPageSnapshot() {
   });
   if (pageUndo.stack.length > 10) pageUndo.stack.shift();
   pageUndo.pos = pageUndo.stack.length - 1;
+}
+
+function resetPageUndo() {
+  pageUndo.stack = [];
+  pageUndo.pos = -1;
 }
 
 function captureUndoSlot() {
@@ -125,6 +148,7 @@ function applySnapshot(json) {
   redrawAllOverlays();
   state.pageAnnotations.forEach((_, i) => updateThumbBadge(i));
   state.dirty = history.pos > 0;
+  updateChrome();
 }
 
 function undo() {
@@ -196,6 +220,8 @@ async function openFile(file) {
     state.extractedText = null;
     state.extractionPromise = null;
     state.currentPage = 0;
+    state.savedAt = null;
+    resetPageUndo();
     await loadDocument();
     dropZone.classList.add("hidden");
     viewer.classList.remove("hidden");
@@ -208,6 +234,9 @@ async function openFile(file) {
 }
 
 async function loadDocument() {
+  /* Beobachter des alten Dokuments zuerst stoppen, sonst rendern sie Seiten eines bereits zerstörten Dokuments */
+  if (thumbObserver) { thumbObserver.disconnect(); thumbObserver = null; }
+  if (lazyObserver) { lazyObserver.disconnect(); lazyObserver = null; }
   if (state.pdfDoc) state.pdfDoc.destroy();
   state.pdfDoc = await pdfjsLib.getDocument({ data: state.bytes.slice(0) }).promise;
   state.textItems = {};
@@ -227,6 +256,7 @@ async function loadDocument() {
   resetHistory();
   await renderAll();
   await renderThumbs();
+  updateChrome();
 }
 
 /* ---------- Formularfelder (AcroForm) ---------- */
@@ -901,7 +931,7 @@ function attachOverlayHandlers(overlay, pageIndex, page, viewport, scale) {
     } else if (drag.mode === "highlight" || drag.mode === "whiteout" || drag.mode === "redact") {
       redraw();
       const ctx = getOverlayCtx(overlay);
-      ctx.fillStyle = drag.mode === "highlight" ? state.color + "59"
+      ctx.fillStyle = drag.mode === "highlight" ? state.highlightColor + "59"
         : drag.mode === "redact" ? "#000000" : "#ffffff";
       ctx.fillRect(Math.min(drag.start.x, p.x), Math.min(drag.start.y, p.y), Math.abs(p.x - drag.start.x), Math.abs(p.y - drag.start.y));
     } else if (drag.mode === "rect" || drag.mode === "ellipse") {
@@ -987,7 +1017,7 @@ function attachOverlayHandlers(overlay, pageIndex, page, viewport, scale) {
           type: d.mode,
           x: px, y: py,
           w: px2 - px, h: h / scale,
-          color: d.mode === "whiteout" ? "#ffffff" : d.mode === "redact" ? "#000000" : state.color,
+          color: d.mode === "whiteout" ? "#ffffff" : d.mode === "redact" ? "#000000" : state.highlightColor,
         });
         setSelection([{ page: pageIndex, idx: state.pageAnnotations[pageIndex].length - 1 }]);
         pushHistory();
@@ -1619,7 +1649,9 @@ async function savePdf() {
     const out = await buildPdfBytes();
     downloadBytes(out, suggestFilename("bearbeitet"));
     showSaveStamp();
+    state.savedAt = Date.now();
     state.dirty = false;
+    updateChrome();
   } catch (err) {
     console.error(err);
     alert("Fehler beim Speichern: " + err.message);
@@ -1636,7 +1668,9 @@ async function saveWithPassword(pw) {
     const enc = await encryptPdfBytes(out, pw);
     downloadBytes(enc, suggestFilename("geschützt"));
     showSaveStamp();
+    state.savedAt = Date.now();
     state.dirty = false;
+    updateChrome();
   } catch (err) {
     console.error(err);
     alert("Fehler beim Speichern: " + err.message);
@@ -2137,10 +2171,13 @@ async function renderThumbs() {
   const items = [];
   for (let i = 0; i < state.pdfDoc.numPages; i++) {
     const page = await state.pdfDoc.getPage(i + 1);
-    const viewport = page.getViewport({ scale: 0.25 });
+    const tdpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cssViewport = page.getViewport({ scale: 0.25 });
+    const viewport = page.getViewport({ scale: 0.25 * tdpr });
     const canvas = document.createElement("canvas");
     canvas.width = Math.floor(viewport.width);
     canvas.height = Math.floor(viewport.height);
+    canvas.style.width = Math.floor(cssViewport.width) + "px";
 
     const wrap = document.createElement("div");
     wrap.className = "thumb" + (i === state.currentPage ? " active" : "");
@@ -2158,10 +2195,17 @@ async function renderThumbs() {
       wrap.appendChild(badge);
     }
 
+    wrap.tabIndex = 0;
+    wrap.setAttribute("role", "button");
+    wrap.setAttribute("aria-label", `Seite ${i + 1}`);
     wrap.addEventListener("click", () => {
       state.currentPage = i;
       scrollToPage(i);
       markActiveThumb();
+      setSidebarOpen(false);
+    });
+    wrap.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); wrap.click(); }
     });
 
     wrap.addEventListener("pointerdown", (e) => {
@@ -2215,14 +2259,18 @@ async function renderThumbs() {
         if (rec && !rec.done) {
           rec.done = true;
           thumbObserver.unobserve(rec.wrap);
-          rec.page
-            .render({ canvasContext: rec.canvas.getContext("2d"), viewport: rec.viewport })
-            .promise
-            .catch((err) => console.warn("Thumbnail fehlgeschlagen:", err));
+          try {
+            rec.page
+              .render({ canvasContext: rec.canvas.getContext("2d"), viewport: rec.viewport })
+              .promise
+              .catch((err) => console.warn("Thumbnail fehlgeschlagen:", err));
+          } catch (err) {
+            console.warn("Thumbnail fehlgeschlagen:", err);
+          }
         }
       }
     },
-    { root: thumbList, rootMargin: "400px 0px" }
+    { root: $("panelPages"), rootMargin: "400px 0px" }
   );
   items.forEach((r) => thumbObserver.observe(r.wrap));
 }
@@ -2244,8 +2292,57 @@ function updateThumbBadge(pageIndex) {
 
 function scrollToPage(i) {
   const wrap = viewer.querySelector(`.page-wrap[data-page-index="${i}"]`);
-  if (wrap) wrap.scrollIntoView({ behavior: "smooth", block: "start" });
+  if (wrap) {
+    const scroller = viewer.parentElement;
+    const top = wrap.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - 16;
+    scroller.scrollTo({ top, behavior: "smooth" });
+  }
   updatePageLabel();
+  updatePageIndicator();
+}
+
+function goToPage(i) {
+  if (!state.pdfDoc) return;
+  const n = state.pdfDoc.numPages;
+  i = Math.max(0, Math.min(n - 1, i));
+  state.currentPage = i;
+  scrollToPage(i);
+  markActiveThumb();
+}
+
+function updatePageIndicator() {
+  const input = $("pageInput");
+  const n = state.pdfDoc ? state.pdfDoc.numPages : 0;
+  if (document.activeElement !== input) input.value = n ? state.currentPage + 1 : "–";
+  $("pageTotal").textContent = "/ " + (n || "–");
+  $("btnPrevPage").disabled = !n || state.currentPage <= 0;
+  $("btnNextPage").disabled = !n || state.currentPage >= n - 1;
+}
+
+/* Kopfleiste, Undo/Redo und dokumentabhängige Knöpfe aktuell halten */
+function updateChrome() {
+  const hasDoc = !!state.pdfDoc;
+  document.body.classList.toggle("no-doc", !hasDoc);
+  document.querySelectorAll(".needs-doc").forEach((b) => { b.disabled = !hasDoc; });
+  const canUndo = hasDoc && (history.pos > 0 || pageUndo.pos >= 0);
+  const canRedo = hasDoc && (history.pos < history.stack.length - 1 || pageUndo.pos + 1 < pageUndo.stack.length);
+  $("btnUndo").disabled = !canUndo;
+  $("btnRedo").disabled = !canRedo;
+  const info = $("docInfo");
+  info.hidden = !hasDoc;
+  if (hasDoc) {
+    const name = state.fileName || "Dokument.pdf";
+    $("docName").textContent = name;
+    $("docName").title = name;
+    const st = $("docStatus");
+    st.textContent = state.dirty ? "Ungespeichert" : state.savedAt ? "Gespeichert" : "Unverändert";
+    st.title = state.dirty ? "Es gibt Änderungen, die noch nicht gespeichert wurden" : "";
+    st.classList.toggle("dirty", !!state.dirty);
+    document.title = (state.dirty ? "• " : "") + name + " – Blattgold";
+  } else {
+    document.title = "Blattgold – PDFs bearbeiten im Browser";
+  }
+  updatePageIndicator();
 }
 
 function updatePageLabel() {
@@ -2262,8 +2359,12 @@ function setTool(tool) {
   const prevSel = setSelection(null);
   if (prevSel) new Set(prevSel.map((s) => s.page)).forEach((p) => redrawOverlay(p));
   state.tool = tool;
-  document.querySelectorAll(".tool").forEach((b) =>
-    b.classList.toggle("active", b.dataset.tool === tool));
+  document.querySelectorAll(".tool").forEach((b) => {
+    b.classList.toggle("active", b.dataset.tool === tool);
+    b.setAttribute("aria-pressed", String(b.dataset.tool === tool));
+  });
+  $("toolbar").dataset.tool = tool;
+  $("colorPicker").value = tool === "highlight" ? state.highlightColor : state.color;
   viewer.querySelectorAll(".annot-canvas").forEach((o) => {
     o.style.cursor = tool === "select" ? "default" : tool === "text" ? "text" : "crosshair";
   });
@@ -2281,7 +2382,10 @@ document.querySelectorAll(".tool").forEach((btn) =>
     setTool(t);
   }));
 
-$("colorPicker").addEventListener("input", (e) => { state.color = e.target.value; });
+$("colorPicker").addEventListener("input", (e) => {
+  if (state.tool === "highlight") state.highlightColor = e.target.value;
+  else state.color = e.target.value;
+});
 $("sizePicker").addEventListener("change", (e) => { state.size = +e.target.value; });
 $("fillPicker").addEventListener("input", (e) => { state.fillColor = e.target.value; });
 $("btnFillToggle").addEventListener("click", (e) => {
@@ -2342,6 +2446,8 @@ document.addEventListener("keydown", (e) => {
     if (!$("protectModal").classList.contains("hidden")) {
       $("protectModal").classList.add("hidden");
     }
+    $("exportModal").classList.add("hidden");
+    setSidebarOpen(false);
     state.pendingImage = null;
     setTool("select");
   }
@@ -2387,6 +2493,10 @@ document.addEventListener("keydown", (e) => {
     }
     state.dirty = true;
     pushHistoryCoalesced(`nudge:${[...pages].join(",")}`);
+  }
+  if ((e.key === "PageDown" || e.key === "PageUp") && state.pdfDoc && !e.target.closest(".modal")) {
+    e.preventDefault();
+    goToPage(state.currentPage + (e.key === "PageDown" ? 1 : -1));
   }
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.key.toLowerCase() === "d" && state.sel.length) {
@@ -2482,6 +2592,8 @@ async function newBlankPdf() {
     state.extractionPromise = null;
     state.currentPage = 0;
     setSelection(null);
+    state.savedAt = null;
+    resetPageUndo();
     await loadDocument();
     dropZone.classList.add("hidden");
     viewer.classList.remove("hidden");
@@ -2521,6 +2633,7 @@ function redrawAllOverlays() {
 function markActiveThumb() {
   document.querySelectorAll(".thumb").forEach((t) =>
     t.classList.toggle("active", +t.dataset.pageIndex === state.currentPage));
+  updatePageIndicator();
 }
 
 /* ---------- Dokument-Suche (Strg + F) ---------- */
@@ -2734,8 +2847,12 @@ fileInput.addEventListener("change", () => {
 
 document.querySelectorAll(".sidebar-tabs .tab").forEach((tab) =>
   tab.addEventListener("click", () => {
-    document.querySelectorAll(".sidebar-tabs .tab").forEach((t) => t.classList.remove("active"));
+    document.querySelectorAll(".sidebar-tabs .tab").forEach((t) => {
+      t.classList.remove("active");
+      t.setAttribute("aria-selected", "false");
+    });
     tab.classList.add("active");
+    tab.setAttribute("aria-selected", "true");
     $("panelPages").classList.toggle("hidden", tab.dataset.tab !== "pages");
     $("panelInfo").classList.toggle("hidden", tab.dataset.tab !== "info");
   }));
@@ -2757,9 +2874,52 @@ viewer.parentElement.addEventListener("scroll", () => {
       state.currentPage = best;
       document.querySelectorAll(".thumb").forEach((t) =>
         t.classList.toggle("active", +t.dataset.pageIndex === best));
+      updatePageIndicator();
+      const th = thumbList.querySelector(`.thumb[data-page-index="${best}"]`);
+      if (th && !thumbList.querySelector(".thumb.dragging")) th.scrollIntoView({ block: "nearest" });
     }
   });
 }, { passive: true });
+
+/* ---------- Seitennavigation ---------- */
+
+$("btnPrevPage").addEventListener("click", () => goToPage(state.currentPage - 1));
+$("btnNextPage").addEventListener("click", () => goToPage(state.currentPage + 1));
+$("pageInput").addEventListener("focus", (e) => e.target.select());
+$("pageInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    const n = parseInt(e.target.value, 10);
+    if (Number.isFinite(n)) goToPage(n - 1);
+    e.target.blur();
+  }
+  if (e.key === "Escape") e.target.blur();
+});
+$("pageInput").addEventListener("blur", updatePageIndicator);
+
+/* ---------- Seitenleiste auf schmalen Bildschirmen ---------- */
+
+function setSidebarOpen(open) {
+  const sb = $("sidebar");
+  if (!sb.classList.contains("open") && !open) return;
+  sb.classList.toggle("open", open);
+  $("sidebarBackdrop").classList.toggle("show", open);
+  $("btnSidebar").setAttribute("aria-expanded", String(open));
+}
+$("btnSidebar").addEventListener("click", () => setSidebarOpen(!$("sidebar").classList.contains("open")));
+$("sidebarBackdrop").addEventListener("click", () => setSidebarOpen(false));
+
+/* Modals: Klick auf den abgedunkelten Hintergrund schließt */
+["exportModal", "signatureModal", "protectModal"].forEach((id) => {
+  const m = $(id);
+  m.addEventListener("pointerdown", (e) => {
+    if (e.target !== m) return;
+    m.classList.add("hidden");
+    if (id === "signatureModal") sigCallback = null;
+  });
+});
+
+updateChrome();
 
 /* =========================================================
    Mistral AI – „Chat mit dem Dokument"
@@ -2782,13 +2942,18 @@ $("aiKeyInput").addEventListener("change", (e) => {
 
 $("btnAi").addEventListener("click", () => {
   aiDrawer.classList.toggle("hidden");
+  $("btnAi").setAttribute("aria-expanded", String(!aiDrawer.classList.contains("hidden")));
+  if (!aiDrawer.classList.contains("hidden")) (($("aiKeyInput").value ? aiInput : $("aiKeyInput"))).focus();
   if (!aiDrawer.classList.contains("hidden") && !aiChat.children.length) {
     addAiMsg("bot", state.pdfDoc
       ? "Bereit. Stelle Fragen zum geöffneten Dokument oder lass es zusammenfassen."
       : "Öffne zuerst ein Dokument – dann kann ich Fragen zum Inhalt beantworten und zusammenfassen.");
   }
 });
-$("btnAiClose").addEventListener("click", () => aiDrawer.classList.add("hidden"));
+$("btnAiClose").addEventListener("click", () => {
+  aiDrawer.classList.add("hidden");
+  $("btnAi").setAttribute("aria-expanded", "false");
+});
 
 function addAiMsg(role, text) {
   const div = document.createElement("div");

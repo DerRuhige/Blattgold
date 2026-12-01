@@ -179,9 +179,9 @@ function inflateAllStreams(buf) {
   check("Redact: Text aus Content-Stream entfernt", gone && kept, `entfernt=${gone}, Rest erhalten=${kept}`);
 
   /* 2) Füllfarbe + Strichstärke */
-  await page.click("#btnFillToggle");
-  await page.evaluate(() => { state.fillColor = "#FF0000"; });
   await page.click('.tool[data-tool="rect"]');
+  await page.click("#btnFillToggle"); /* Füll-Optionen sind nur bei Rechteck/Ellipse sichtbar */
+  await page.evaluate(() => { state.fillColor = "#FF0000"; });
   await page.mouse.move(box.x + 100, box.y + 100);
   await page.mouse.down();
   await page.mouse.move(box.x + 220, box.y + 160, { steps: 3 });
@@ -388,6 +388,29 @@ function inflateAllStreams(buf) {
   }
   const undoState = await page.evaluate(() => ({ pos: history.pos, dirty: state.dirty }));
   check("Undo bis Anfang: dirty=false", undoState.pos === 0 && undoState.dirty === false, JSON.stringify(undoState));
+
+  /* 10) Kopfleiste: Dateiname + Speicherstatus folgen dem Dokument */
+  await page.click('.tool[data-tool="rect"]');
+  const box3 = await page.locator('.page-wrap[data-page-index="0"]').boundingBox();
+  await page.mouse.move(box3.x + 100, box3.y + 300);
+  await page.mouse.down();
+  await page.mouse.move(box3.x + 200, box3.y + 360, { steps: 3 });
+  await page.mouse.up();
+  const chrome = await page.evaluate(() => ({
+    name: document.getElementById("docName").textContent,
+    status: document.getElementById("docStatus").textContent,
+    undo: !document.getElementById("btnUndo").disabled,
+    page: document.getElementById("pageTotal").textContent,
+  }));
+  check("Kopfleiste: Name, Status, Undo", chrome.name === "colortest2.pdf" && chrome.status === "Ungespeichert" && chrome.undo && chrome.page === "/ 1", JSON.stringify(chrome));
+
+  /* 11) Seiten-Undo darf nach dem Öffnen einer anderen Datei nicht das alte Dokument zurückholen */
+  await page.evaluate(() => rebuildPdf({ kind: "insertBlank", index: 0 }));
+  await page.waitForTimeout(400);
+  await page.setInputFiles("#fileInput", join(tmp, "stress.pdf"));
+  await page.waitForTimeout(2000);
+  const afterOpen = await page.evaluate(() => ({ pageUndo: pageUndo.stack.length, undoDisabled: document.getElementById("btnUndo").disabled }));
+  check("Seiten-Undo nach Dateiwechsel zurückgesetzt", afterOpen.pageUndo === 0 && afterOpen.undoDisabled, JSON.stringify(afterOpen));
 
   check("Keine JS-Fehler", jsErrors === 0, `Fehler=${jsErrors}`);
 
