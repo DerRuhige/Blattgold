@@ -20,8 +20,10 @@ A privacy-friendly PDF editor in the style of Adobe Acrobat – Made in Europe w
 - **Multi-select** – via `Shift+Click`, then move, delete, or duplicate together (`Ctrl+D`)
 - **Images & signature** – insert PNG/JPEG, draw and place a signature
 - **Page operations** – rotate, delete, move, duplicate, drag & drop reordering, insert blank page, export a page range as a new PDF
-- **Documents** – merge multiple PDFs, create a new blank document
-- **Full-text search** – with match navigation (`Ctrl + F`)
+- **Documents** – merge multiple PDFs, create a new blank document, keep several documents open as tabs
+- **Full-text search** – with match navigation (`Ctrl + F`) and "redact all matches"
+- **Document tools** ("More" menu) – optimize (file size), headers/footers & page numbers, watermarks, view/edit/remove metadata, bookmarks (outline)
+- **Autosave & recents** – unsaved changes are backed up locally (IndexedDB) every 4 seconds and can be restored from the start page
 - **Undo/redo** – across all editing steps, including page operations (`Ctrl + Z` / `Ctrl + Y`)
 - **Large documents** – pages and thumbnails are rendered only while scrolling (lazy loading)
 - **AI assistant (optional)** – chat with the document & summarize it via [Mistral AI](https://mistral.ai)
@@ -30,6 +32,18 @@ A privacy-friendly PDF editor in the style of Adobe Acrobat – Made in Europe w
 ---
 
 ## Changelog
+
+**1.5**
+- **Document tools menu** ("More" in the top bar) with five new tools:
+  - **Optimize**: JPEG images are recompressed and optionally downscaled (quality, max. pixel size, metadata removal) – file size shown before saving
+  - **Headers/footers & page numbers**: six positions (left/center/right × header/footer) with placeholders `{seite}`, `{seiten}`, `{datum}`, `{dateiname}`, for all/odd/even pages
+  - **Watermark**: text with size, color, opacity, angle (diagonal/horizontal/vertical) and page range
+  - **Metadata**: view and edit title, author, subject, keywords – or remove everything with one click (including XMP)
+  - **Bookmarks**: add bookmarks per page, rename, delete; written as a PDF outline into the file on save (and read when opening)
+- **Tabs for multiple documents**: keep several PDFs open at once; state (annotations, form values, bookmarks) survives switching
+- **Autosave + "Recents"**: unsaved changes are stored locally in IndexedDB every 4 s; restore or remove them from the start page (max. 8 documents)
+- **Search-based redaction**: mark all full-text search matches for true redaction with one click
+- Robustness: the original pdf-lib is frozen against runtime swapping (password export); redaction now also removes lines that a redaction rectangle only partially intersects
 
 **1.4**
 - **Form fields (AcroForm)**: text fields, checkboxes, radio buttons, and dropdowns are displayed and can be filled directly; values are written into the PDF on save (including fresh appearance streams)

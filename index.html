@@ -11,7 +11,7 @@
   <meta property="og:description" content="PDFs bearbeiten, schwärzen, ausfüllen und unterschreiben – komplett lokal im Browser, ohne Upload." />
   <meta property="og:type" content="website" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%232563EB'/%3E%3Cpath d='M10 8h9l4 4v12H10z' fill='%23fff'/%3E%3Cpath d='M13 15h7M13 18h7M13 21h5' stroke='%232563EB' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="css/style.css?v=14" />
+  <link rel="stylesheet" href="css/style.css?v=15" />
 </head>
 <body class="no-doc">
 
@@ -60,6 +60,17 @@
         <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="5" y="9" width="10" height="7" rx="1"/><path d="M7 9V6.5a3 3 0 0 1 6 0V9"/></svg>
         <span class="lbl lbl-collapse">Schutz</span>
       </button>
+      <button id="btnDocMenu" class="btn needs-doc" title="Mehr Dokument-Werkzeuge" aria-haspopup="true" aria-expanded="false" aria-controls="docMenu">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="4" cy="10" r="1.7"/><circle cx="10" cy="10" r="1.7"/><circle cx="16" cy="10" r="1.7"/></svg>
+        <span class="lbl lbl-collapse">Mehr</span>
+      </button>
+      <div id="docMenu" class="doc-menu hidden" role="menu" aria-label="Dokument-Werkzeuge">
+        <button role="menuitem" id="menuOptimize" class="needs-doc">Optimieren (Dateigröße) …</button>
+        <button role="menuitem" id="menuHeaderFooter" class="needs-doc">Kopf-/Fußzeile &amp; Seitenzahlen …</button>
+        <button role="menuitem" id="menuWatermark" class="needs-doc">Wasserzeichen …</button>
+        <button role="menuitem" id="menuMetadata" class="needs-doc">Metadaten …</button>
+        <button role="menuitem" id="menuOutline" class="needs-doc">Lesezeichen …</button>
+      </div>
       <button id="btnSave" class="btn btn-primary needs-doc" title="Speichern (Strg+S)">
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.5v9"/><path d="m6.5 9 3.5 3.5L13.5 9"/><path d="M4 13.5v3h12v-3"/></svg>
         <span class="lbl">Speichern</span>
@@ -72,10 +83,16 @@
     </div>
   </header>
 
+  <div id="docTabs" class="doc-tabs hidden">
+    <div id="tabStrip" class="tab-strip" role="tablist" aria-label="Geöffnete Dokumente"></div>
+    <button id="btnTabNew" class="tab-add" title="Weitere PDF öffnen (Strg+O)" aria-label="Weitere PDF öffnen">+</button>
+  </div>
+
   <main class="workspace">
     <aside class="sidebar" id="sidebar" aria-label="Seitenleiste">
       <div class="sidebar-tabs" role="tablist">
         <button class="tab active" data-tab="pages" role="tab" aria-selected="true" aria-controls="panelPages">Seiten</button>
+        <button class="tab" data-tab="outline" role="tab" aria-selected="false" aria-controls="panelOutline">Lesezeichen</button>
         <button class="tab" data-tab="info" role="tab" aria-selected="false" aria-controls="panelInfo">Hilfe</button>
       </div>
       <div class="tab-panel" id="panelPages">
@@ -90,6 +107,12 @@
           <button class="btn btn-sm needs-doc" id="btnPageExport" title="Seitenbereich exportieren" aria-label="Seiten exportieren"><svg viewBox="0 0 20 20"><path d="M11 3.5H5v13h10V8"/><path d="M13 3.5h3.5V7"/><path d="m16.5 3.5-5 5"/></svg></button>
         </div>
         <div id="thumbList" class="thumb-list" data-empty="Noch kein Dokument geöffnet"></div>
+      </div>
+      <div class="tab-panel hidden" id="panelOutline">
+        <div class="page-actions">
+          <button class="btn btn-sm needs-doc" id="btnBookmarkAdd" title="Lesezeichen für die aktuelle Seite hinzufügen">+ Lesezeichen</button>
+        </div>
+        <ul id="outlineList" class="outline-list" data-empty="Keine Lesezeichen"></ul>
       </div>
       <div class="tab-panel hidden" id="panelInfo">
         <div class="info-box">
@@ -228,6 +251,7 @@
         </div>
         <button class="btn btn-sm btn-icon btn-quiet" id="btnSearchPrev" title="Vorheriger Treffer (Shift+Enter)" aria-label="Vorheriger Treffer"><svg viewBox="0 0 20 20"><path d="m12 5-5 5 5 5"/></svg></button>
         <button class="btn btn-sm btn-icon btn-quiet" id="btnSearchNext" title="Nächster Treffer (Enter)" aria-label="Nächster Treffer"><svg viewBox="0 0 20 20"><path d="m8 5 5 5-5 5"/></svg></button>
+        <button class="btn btn-sm needs-doc" id="btnSearchRedact" title="Alle Treffer wirklich aus der Datei entfernen" hidden>Alle Treffer schwärzen</button>
       </div>
     </section>
 
@@ -243,6 +267,10 @@
               <button class="btn btn-lg" id="btnNewEmpty">Leeres Dokument</button>
             </div>
             <p class="drop-shortcut"><kbd>Strg</kbd> <kbd>O</kbd> öffnet jederzeit eine Datei</p>
+            <div id="recentsWrap" class="recents hidden">
+              <h3>Zuletzt verwendet <span class="recents-hint">(automatisch lokal gesichert)</span></h3>
+              <ul id="recentsList"></ul>
+            </div>
           </div>
           <ul class="feature-list" aria-label="Funktionen">
             <li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4.5h12"/><path d="M10 4.5V16"/><path d="M7.5 16h5"/></svg>Text bearbeiten</li>
@@ -336,6 +364,122 @@
     </div>
   </div>
 
+  <div id="optimizeModal" class="modal hidden">
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="optimizeTitle">
+      <h3 id="optimizeTitle">PDF optimieren</h3>
+      <p class="modal-hint">Bilder werden neu komprimiert (JPEG) — die Datei wird kleiner. Alles bleibt lokal im Browser.</p>
+      <div class="protect-fields">
+        <label>JPEG-Qualität: <span id="optQVal">70</span> %
+          <input type="range" id="optQuality" min="30" max="95" value="70" />
+        </label>
+        <label>Maximale Bildgröße
+          <select id="optMaxDim">
+            <option value="0">Original</option>
+            <option value="2000">2000 px</option>
+            <option value="1500" selected>1500 px</option>
+            <option value="1000">1000 px</option>
+          </select>
+        </label>
+        <label class="opt-check"><input type="checkbox" id="optStripMeta" /> Metadaten (Autor, Programm …) entfernen</label>
+        <div id="optResult" class="modal-hint"></div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn" id="btnOptimizeCancel">Abbrechen</button>
+        <button class="btn btn-primary" id="btnOptimizeOk">Optimieren</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="hfModal" class="modal hidden">
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="hfTitle">
+      <h3 id="hfTitle">Kopf-/Fußzeile</h3>
+      <p class="modal-hint">Platzhalter: <code>{seite}</code> <code>{seiten}</code> <code>{datum}</code> <code>{dateiname}</code> — leer lassen, um eine Position auszulassen.</p>
+      <div class="protect-fields">
+        <strong>Kopfzeile</strong>
+        <div class="hf-grid">
+          <input type="text" id="hfHeadL" placeholder="links" />
+          <input type="text" id="hfHeadM" placeholder="mitte" />
+          <input type="text" id="hfHeadR" placeholder="rechts" />
+        </div>
+        <strong>Fußzeile</strong>
+        <div class="hf-grid">
+          <input type="text" id="hfFootL" placeholder="links" />
+          <input type="text" id="hfFootM" placeholder="Seite {seite} von {seiten}" />
+          <input type="text" id="hfFootR" placeholder="rechts" />
+        </div>
+        <div class="hf-row">
+          <label>Schriftgröße <input type="number" id="hfSize" min="6" max="24" value="10" style="width:60px" /></label>
+          <label>Farbe <input type="color" id="hfColor" value="#6B7280" style="width:40px" /></label>
+          <label>Gilt für
+            <select id="hfRange">
+              <option value="all">alle Seiten</option>
+              <option value="odd">ungerade Seiten</option>
+              <option value="even">gerade Seiten</option>
+            </select>
+          </label>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn" id="btnHfCancel">Abbrechen</button>
+        <button class="btn btn-primary" id="btnHfOk">Anwenden</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="watermarkModal" class="modal hidden">
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="wmTitle">
+      <h3 id="wmTitle">Wasserzeichen</h3>
+      <div class="protect-fields">
+        <label>Text
+          <input type="text" id="wmText" placeholder="VERTRAULICH / Entwurf …" />
+        </label>
+        <div class="hf-row">
+          <label>Größe <input type="number" id="wmSize" min="12" max="160" value="52" style="width:64px" /></label>
+          <label>Farbe <input type="color" id="wmColor" value="#DC2626" style="width:40px" /></label>
+          <label>Deckkraft <input type="range" id="wmOpacity" min="5" max="100" value="20" style="width:80px" /> <span id="wmOpacityVal">20</span>%</label>
+        </div>
+        <div class="hf-row">
+          <label>Winkel
+            <select id="wmAngle">
+              <option value="45" selected>Diagonal (45°)</option>
+              <option value="0">Horizontal</option>
+              <option value="90">Senkrecht</option>
+            </select>
+          </label>
+          <label>Gilt für
+            <select id="wmRange">
+              <option value="all">alle Seiten</option>
+              <option value="odd">ungerade Seiten</option>
+              <option value="even">gerade Seiten</option>
+            </select>
+          </label>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn" id="btnWmCancel">Abbrechen</button>
+        <button class="btn btn-primary" id="btnWmOk">Anwenden</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="metaModal" class="modal hidden">
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="metaTitle">
+      <h3 id="metaTitle">Metadaten</h3>
+      <p class="modal-hint">Diese Angaben stecken in der Datei — auch für Datenschutz relevant.</p>
+      <div class="protect-fields">
+        <label>Titel <input type="text" id="metaTitleIn" /></label>
+        <label>Autor <input type="text" id="metaAuthor" /></label>
+        <label>Betreff <input type="text" id="metaSubject" /></label>
+        <label>Stichwörter (Komma) <input type="text" id="metaKeywords" /></label>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-danger" id="btnMetaRemove">Alles entfernen</button>
+        <button class="btn" id="btnMetaCancel">Abbrechen</button>
+        <button class="btn btn-primary" id="btnMetaOk">Übernehmen</button>
+      </div>
+    </div>
+  </div>
+
   <div id="dropHint" class="drop-hint hidden" aria-hidden="true">
     <div class="drop-hint-box">PDF hier ablegen, um es zu öffnen</div>
   </div>
@@ -346,6 +490,6 @@
 
   <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
-  <script src="js/app.js?v=14"></script>
+  <script src="js/app.js?v=15"></script>
 </body>
 </html>

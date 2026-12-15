@@ -20,8 +20,10 @@ Ein datenschutzfreundlicher PDF-Editor im Stil von Adobe Acrobat – Made in Eur
 - **Mehrfachauswahl** – mit `Shift+Klick`, dann gemeinsam verschieben, löschen oder duplizieren (`Strg+D`)
 - **Bilder & Unterschrift** – PNG/JPEG einfügen, Unterschrift zeichnen und platzieren
 - **Seitenoperationen** – drehen, löschen, verschieben, duplizieren, per Drag & Drop sortieren, Leerseite einfügen, Seitenbereich als neue PDF exportieren
-- **Dokumente** – mehrere PDFs zusammenführen, neues leeres Dokument anlegen
-- **Volltextsuche** – mit Treffernavigation (`Strg + F`)
+- **Dokumente** – mehrere PDFs zusammenführen, neues leeres Dokument anlegen, mehrere Dokumente als Tabs gleichzeitig offen
+- **Volltextsuche** – mit Treffernavigation (`Strg + F`) und „Alle Treffer schwärzen“
+- **Dokument-Werkzeuge** („Mehr“-Menür) – Optimieren (Dateigröße), Kopf-/Fußzeilen & Seitenzahlen, Wasserzeichen, Metadaten ansehen/bearbeiten/entfernen, Lesezeichen (Outline)
+- **Autosave & Zuletzt verwendet** – ungespeicherte Änderungen werden alle 4 Sekunden lokal (IndexedDB) gesichert und lassen sich über die Startseite wiederherstellen
 - **Undo/Redo** – über alle Bearbeitungsschritte, inklusive Seitenoperationen (`Strg + Z` / `Strg + Y`)
 - **Große Dokumente** – Seiten und Thumbnails werden erst beim Scrollen gerendert (Lazy Loading)
 - **KI-Assistent (optional)** – mit dem Dokument chatten & zusammenfassen lassen via [Mistral AI](https://mistral.ai)
@@ -30,6 +32,18 @@ Ein datenschutzfreundlicher PDF-Editor im Stil von Adobe Acrobat – Made in Eur
 ---
 
 ## Changelog
+
+**1.5**
+- **Dokument-Werkzeuge-Menür** („Mehr“ in der Topbar) mit fünf neuen Werkzeugen:
+  - **Optimieren**: JPEG-Bilder werden neu komprimiert und optional verkleinert (Qualität, max. Pixelgröße, Metadaten entfernen) – Dateigröße vor dem Speichern direkt sichtbar
+  - **Kopf-/Fußzeile & Seitenzahlen**: sechs Positionen (links/Mitte/rechts × Kopf/Fuß) mit Platzhaltern `{seite}`, `{seiten}`, `{datum}`, `{dateiname}`, für alle/ungerade/gerade Seiten
+  - **Wasserzeichen**: Text mit Größe, Farbe, Deckkraft, Winkel (diagonal/horizontal/senkrecht) und Seitenbereich
+  - **Metadaten**: Titel, Autor, Betreff, Stichwörter ansehen und ändern – oder mit einem Klick vollständig entfernen (inkl. XMP)
+  - **Lesezeichen**: Lesezeichen pro Seite anlegen, umbenennen, löschen; werden beim Speichern als PDF-Outline in die Datei geschrieben (und beim Öffnen gelesen)
+- **Tabs für mehrere Dokumente**: mehrere PDFs gleichzeitig offen, Zustand (Annotationen, Formularwerte, Lesezeichen) bleibt beim Wechseln erhalten
+- **Autosave + „Zuletzt verwendet“**: ungespeicherte Änderungen gehen alle 4 s lokal in IndexedDB; auf der Startseite wieder öffnen oder entfernen (max. 8 Dokumente)
+- **Suche-basiertes Schwärzen**: bei der Volltextsuche alle Treffer mit einem Klick zum echten Schwärzen markieren
+- Robustheit: original pdf-lib wird gegen Laufzeit-Tausch (Passwort-Export) eingefroren; Schwärzen entfernt jetzt auch Zeilen, die ein Schwärz-Rechteck nur teilweise schneiden
 
 **1.4**
 - **Formularfelder (AcroForm)**: Textfelder, Checkboxen, Radioknöpfe und Auswahllisten werden angezeigt und können direkt ausgefüllt werden; Werte werden beim Speichern in die PDF geschrieben (inkl. neuer Appearance-Streams)

@@ -10,6 +10,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc =
   `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_VERSION}/build/pdf.worker.min.js`;
 
 const { PDFDocument, StandardFonts, rgb, degrees, PDFTextField, PDFCheckBox, PDFRadioGroup, PDFDropdown, PDFOptionList } = PDFLib;
+const PDFLibCore = PDFLib; /* Original-Bibliothek einfrieren — Cantoo tauscht window.PDFLib aus */
 
 const state = {
   bytes: null,            // Uint8Array der aktuell geladenen PDF
@@ -31,6 +32,9 @@ const state = {
   sel: [],         // Mehrfachauswahl: [{ page, idx }]
   formFields: [],  // AcroForm-Felder: [{ page, name, type, x, y, w, h, options, multiline, maxLength, radioValue, readOnly }]
   formValues: {},  // aktueller Wert je Feldname
+  outline: null,   // Lesezeichen: [{ title, page }]
+  tabs: [],        // geöffnete Dokumente (Tab-Snapshots)
+  activeTabId: null,
   fillOn: false,
   fillColor: "#FDE68A",
   highlightColor: "#FACC15",
@@ -206,12 +210,10 @@ async function openFile(file) {
     alert("Bitte eine gültige PDF-Datei auswählen.");
     return;
   }
-  if (state.dirty && !confirm("Es gibt ungespeicherte Änderungen. Beim Öffnen eines anderen Dokuments gehen sie verloren. Fortfahren?")) {
-    return;
-  }
   loading.classList.remove("hidden");
   try {
     const buffer = await file.arrayBuffer();
+    if (state.bytes) captureCurrentTab();
     state.bytes = new Uint8Array(buffer);
     state.fileName = file.name;
     state.pageAnnotations = [];
@@ -223,6 +225,13 @@ async function openFile(file) {
     state.savedAt = null;
     resetPageUndo();
     await loadDocument();
+    state.activeTabId = "t" + tabSeq++;
+    state.tabs.push({
+      id: state.activeTabId, name: state.fileName, bytes: state.bytes,
+      annotations: state.pageAnnotations, formValues: { ...state.formValues },
+      outline: state.outline, currentPage: state.currentPage, savedAt: null, dirty: false,
+    });
+    renderTabs();
     dropZone.classList.add("hidden");
     viewer.classList.remove("hidden");
   } catch (err) {
@@ -243,6 +252,9 @@ async function loadDocument() {
   state.formFields = [];
   try { state.formFields = await parseFormFields(); }
   catch (err) { console.warn("Formularfelder konnten nicht gelesen werden:", err); }
+  state.outline = null;
+  try { state.outline = await readOutline(); }
+  catch (err) { console.warn("Lesezeichen konnten nicht gelesen werden:", err); }
   if (state.pageAnnotations.length !== state.pdfDoc.numPages) {
     const ann = state.pageAnnotations;
     state.pageAnnotations = Array.from(
@@ -256,6 +268,7 @@ async function loadDocument() {
   resetHistory();
   await renderAll();
   await renderThumbs();
+  renderOutline();
   updateChrome();
 }
 
@@ -1505,6 +1518,7 @@ function placeSignature(overlay, p, pageIndex, viewport) {
 async function buildPdfBytes() {
     const pdf = await PDFDocument.load(state.bytes, { ignoreEncryption: true });
     applyFormValues(pdf);
+    writeOutline(pdf);
     const fonts = {
       sans: await pdf.embedFont(StandardFonts.Helvetica),
       sansBold: await pdf.embedFont(StandardFonts.HelveticaBold),
@@ -1693,7 +1707,7 @@ function loadCantooLib() {
       document.head.appendChild(script);
     }).then((lib) => {
       window.__blattgoldCantoo = lib;
-      window.PDFLib = PDFLib; /* globales pdf-lib wiederherstellen */
+      window.PDFLib = PDFLibCore; /* globales pdf-lib wiederherstellen */
       return lib;
     }).catch((err) => {
       cantooPromise = null;
@@ -1973,9 +1987,12 @@ function scrubContentText(text, rects) {
       const len = Math.hypot(ex[0] - origin[0], ex[1] - origin[1]) || 1;
       const ux = (ex[0] - origin[0]) / len, uy = (ex[1] - origin[1]) / len;
       const est = chars * Math.max(fontSize, 1) * 0.55;
-      const drop =
-        inRects(origin[0], origin[1]) ||
-        inRects(origin[0] + ux * est * 0.5, origin[1] + uy * est * 0.5);
+      /* Drop, sobald IRGENDEIN Teil des Textlaufs ein Rechteck schneidet
+         (Zeilen-Granularitaet: lieber zu viel entfernen als Text uebersehen) */
+      let drop = inRects(origin[0], origin[1]);
+      for (let f = 0.08; f <= 1.0001 && !drop; f += 0.08) {
+        drop = inRects(origin[0] + ux * est * f, origin[1] + uy * est * f);
+      }
       if (drop) operand = [];
       else flush(op);
       continue;
@@ -1990,7 +2007,7 @@ function scrubContentText(text, rects) {
 /* Entfernt Text in den Schwärzungs-Rechtecken aus dem Content-Stream der Seite.
    rects: [{ x0, x1, y0, y1 }] in PDF-Koordinaten. Gibt true zurück, wenn geändert. */
 async function redactPageTexts(pdf, pageIndex, rects) {
-  const { PDFName, PDFRef, PDFArray, PDFRawStream } = PDFLib;
+  const { PDFName, PDFRef, PDFArray, PDFRawStream } = PDFLibCore;
   const page = pdf.getPages()[pageIndex];
   if (!page) return false;
   const context = pdf.context;
@@ -2446,6 +2463,8 @@ document.addEventListener("keydown", (e) => {
     if (!$("protectModal").classList.contains("hidden")) {
       $("protectModal").classList.add("hidden");
     }
+    ["optimizeModal", "hfModal", "watermarkModal", "metaModal"].forEach((id) => $(id).classList.add("hidden"));
+    closeDocMenu();
     $("exportModal").classList.add("hidden");
     setSidebarOpen(false);
     state.pendingImage = null;
@@ -2578,11 +2597,9 @@ $("btnUndo").addEventListener("click", undo);
 $("btnRedo").addEventListener("click", redo);
 
 async function newBlankPdf() {
-  if (state.dirty && !confirm("Es gibt ungespeicherte Änderungen. Beim Erstellen eines neuen Dokuments gehen sie verloren. Fortfahren?")) {
-    return;
-  }
   loading.classList.remove("hidden");
   try {
+    if (state.bytes) captureCurrentTab();
     const pdf = await PDFDocument.create();
     pdf.addPage([595.28, 841.89]);
     state.bytes = await pdf.save();
@@ -2595,6 +2612,13 @@ async function newBlankPdf() {
     state.savedAt = null;
     resetPageUndo();
     await loadDocument();
+    state.activeTabId = "t" + tabSeq++;
+    state.tabs.push({
+      id: state.activeTabId, name: state.fileName, bytes: state.bytes,
+      annotations: state.pageAnnotations, formValues: { ...state.formValues },
+      outline: state.outline, currentPage: state.currentPage, savedAt: null, dirty: false,
+    });
+    renderTabs();
     dropZone.classList.add("hidden");
     viewer.classList.remove("hidden");
     setTool("text");
@@ -2655,6 +2679,8 @@ function updateSearchUI() {
   const s = state.search;
   const el = $("searchCount");
   if (!el) return;
+  const sr = $("btnSearchRedact");
+  if (sr) sr.hidden = !(s && s.matches.length);
   el.textContent = s && s.query
     ? (s.matches.length ? `${Math.min(s.current + 1, s.matches.length)}/${s.matches.length}` : "0")
     : "";
@@ -2854,6 +2880,7 @@ document.querySelectorAll(".sidebar-tabs .tab").forEach((tab) =>
     tab.classList.add("active");
     tab.setAttribute("aria-selected", "true");
     $("panelPages").classList.toggle("hidden", tab.dataset.tab !== "pages");
+    $("panelOutline").classList.toggle("hidden", tab.dataset.tab !== "outline");
     $("panelInfo").classList.toggle("hidden", tab.dataset.tab !== "info");
   }));
 
@@ -2896,6 +2923,784 @@ $("pageInput").addEventListener("keydown", (e) => {
   if (e.key === "Escape") e.target.blur();
 });
 $("pageInput").addEventListener("blur", updatePageIndicator);
+
+/* =========================================================
+   Dokument-Werkzeuge (Runde 1)
+   Optimieren · Kopf-/Fusszeile · Wasserzeichen · Metadaten ·
+   Lesezeichen · Tabs · Autosave (IndexedDB) + Zuletzt verwendet
+   ========================================================= */
+
+let tabSeq = 1;
+
+function openModal(id) { $(id).classList.remove("hidden"); }
+function closeModal(id) { $(id).classList.add("hidden"); }
+
+async function applyDocBytes(newBytes, message) {
+  const keepOutline = state.outline;
+  state.bytes = newBytes;
+  await loadDocument();
+  if (keepOutline && keepOutline.length) state.outline = keepOutline;
+  renderOutline();
+  state.dirty = true;
+  const tab = state.tabs.find((t) => t.id === state.activeTabId);
+  if (tab) {
+    tab.bytes = newBytes;
+    tab.dirty = true;
+    tab.outline = state.outline;
+    tab.annotations = state.pageAnnotations;
+    renderTabs();
+  }
+  updateChrome();
+  if (message) toastInfo(message);
+}
+
+/* ---------- Lesezeichen (Outline) ---------- */
+
+async function readOutline() {
+  if (!state.pdfDoc) return null;
+  const outline = await state.pdfDoc.getOutline();
+  if (!outline || !outline.length) return null;
+  const out = [];
+  for (const item of outline) {
+    let page = 0;
+    try {
+      let dest = item.dest;
+      if (typeof dest === "string") dest = await state.pdfDoc.getDestination(dest);
+      if (Array.isArray(dest) && dest[0]) page = await state.pdfDoc.getPageIndex(dest[0]);
+    } catch (err) { /* Lesezeichen ohne Ziel überspringen */ }
+    out.push({ title: item.title || "Lesezeichen", page });
+  }
+  return out.length ? out : null;
+}
+
+function writeOutline(pdf) {
+  const items = state.outline;
+  if (!items || !items.length) return;
+  const { PDFName, PDFHexString } = PDFLibCore;
+  const context = pdf.context;
+  const pages = pdf.getPages();
+  if (!pages.length) return;
+  const outlinesRef = context.nextRef();
+  const clean = items
+    .map((it) => ({
+      title: String(it.title || "Lesezeichen"),
+      page: Math.max(0, Math.min(pages.length - 1, it.page | 0)),
+    }))
+    .slice(0, 200);
+  const refs = clean.map(() => context.nextRef());
+  clean.forEach((it, i) => {
+    const page = pages[it.page];
+    const dict = {
+      Title: PDFHexString.fromText(it.title),
+      Parent: outlinesRef,
+      Dest: [page.ref, PDFName.of("XYZ"), 0, page.getHeight(), 0],
+    };
+    if (i > 0) dict.Prev = refs[i - 1];
+    if (i < clean.length - 1) dict.Next = refs[i + 1];
+    context.assign(refs[i], context.obj(dict));
+  });
+  context.assign(outlinesRef, context.obj({
+    Type: PDFName.of("Outlines"),
+    First: refs[0],
+    Last: refs[refs.length - 1],
+    Count: clean.length,
+  }));
+  pdf.catalog.set(PDFName.of("Outlines"), outlinesRef);
+}
+
+function renderOutline() {
+  const list = $("outlineList");
+  if (!list) return;
+  list.innerHTML = "";
+  const items = Array.isArray(state.outline) ? state.outline : [];
+  if (!items.length) {
+    const li = document.createElement("li");
+    li.className = "outline-empty";
+    li.textContent = "Keine Lesezeichen. Mit \u201e+ Lesezeichen" + "\u201c" + " die aktuelle Seite hinzufügen — beim Speichern landen sie in der Datei.";
+    list.appendChild(li);
+    return;
+  }
+  items.forEach((bm, i) => {
+    const li = document.createElement("li");
+    const title = document.createElement("span");
+    title.className = "bm-title";
+    title.textContent = bm.title;
+    title.title = "Klicken: zur Seite springen · Doppelt klicken: umbenennen";
+    title.addEventListener("click", () => {
+      state.currentPage = bm.page;
+      scrollToPage(bm.page);
+      markActiveThumb();
+    });
+    title.addEventListener("dblclick", () => {
+      const t = prompt("Lesezeichen umbenennen", bm.title);
+      if (t === null) return;
+      bm.title = t.trim() || bm.title;
+      state.dirty = true;
+      renderOutline();
+      updateChrome();
+    });
+    const page = document.createElement("span");
+    page.className = "bm-page";
+    page.textContent = "S. " + (bm.page + 1);
+    const del = document.createElement("button");
+    del.className = "bm-act";
+    del.textContent = "🗑";
+    del.title = "Lesezeichen entfernen";
+    del.addEventListener("click", () => {
+      state.outline.splice(i, 1);
+      state.dirty = true;
+      renderOutline();
+      updateChrome();
+    });
+    li.append(title, page, del);
+    list.appendChild(li);
+  });
+}
+
+$("btnBookmarkAdd").addEventListener("click", () => {
+  if (!state.pdfDoc) return;
+  if (!Array.isArray(state.outline)) state.outline = [];
+  if (state.outline.some((b) => b.page === state.currentPage)) {
+    toastInfo("Diese Seite hat bereits ein Lesezeichen.");
+    return;
+  }
+  state.outline.push({ title: "Seite " + (state.currentPage + 1), page: state.currentPage });
+  state.dirty = true;
+  renderOutline();
+  updateChrome();
+});
+
+/* ---------- Kopf-/Fusszeile & Seitenzahlen ---------- */
+
+function expandPlaceholders(tpl, n, total, name) {
+  return String(tpl || "")
+    .replaceAll("{seite}", String(n))
+    .replaceAll("{seiten}", String(total))
+    .replaceAll("{datum}", new Date().toLocaleDateString("de-DE"))
+    .replaceAll("{dateiname}", name);
+}
+
+async function applyHeaderFooter(cfg) {
+  const pdf = await PDFDocument.load(state.bytes, { ignoreEncryption: true });
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  const pages = pdf.getPages();
+  const size = Math.min(24, Math.max(6, cfg.size || 10));
+  const color = hexToRgb(cfg.color || "#6B7280");
+  const total = pages.length;
+  const name = (state.fileName || "Dokument.pdf").replace(/\.pdf$/i, "");
+  pages.forEach((page, i) => {
+    const n = i + 1;
+    if (cfg.range === "odd" && n % 2 === 0) return;
+    if (cfg.range === "even" && n % 2 === 1) return;
+    const { width, height } = page.getSize();
+    const draw = (tpl, mode, y) => {
+      const text = expandPlaceholders(tpl, n, total, name);
+      if (!text) return;
+      const w = font.widthOfTextAtSize(text, size);
+      let x = 28;
+      if (mode === "center") x = (width - w) / 2;
+      else if (mode === "right") x = width - w - 28;
+      page.drawText(escapeWinAnsi(text), { x, y, size, font, color });
+    };
+    draw(cfg.headL, "left", height - 28);
+    draw(cfg.headM, "center", height - 28);
+    draw(cfg.headR, "right", height - 28);
+    draw(cfg.footL, "left", 20);
+    draw(cfg.footM, "center", 20);
+    draw(cfg.footR, "right", 20);
+  });
+  await applyDocBytes(await pdf.save(), "Kopf- und Fußzeilen eingefügt.");
+}
+
+/* ---------- Wasserzeichen ---------- */
+
+async function applyWatermark(cfg) {
+  const text = (cfg.text || "").trim();
+  if (!text) { toastInfo("Bitte einen Wasserzeichen-Text eingeben."); return; }
+  const pdf = await PDFDocument.load(state.bytes, { ignoreEncryption: true });
+  const font = await pdf.embedFont(StandardFonts.HelveticaBold);
+  const pages = pdf.getPages();
+  const size = Math.min(160, Math.max(12, cfg.size || 52));
+  const color = hexToRgb(cfg.color || "#DC2626");
+  const angle = Number(cfg.angle) || 0;
+  const opacity = Math.min(1, Math.max(0.05, (cfg.opacity || 20) / 100));
+  pages.forEach((page, i) => {
+    const n = i + 1;
+    if (cfg.range === "odd" && n % 2 === 0) return;
+    if (cfg.range === "even" && n % 2 === 1) return;
+    const { width, height } = page.getSize();
+    const tw = font.widthOfTextAtSize(text, size);
+    page.drawText(escapeWinAnsi(text), {
+      x: width / 2 - (tw * Math.cos((angle * Math.PI) / 180)) / 2,
+      y: height / 2 - (tw * Math.sin((angle * Math.PI) / 180)) / 2 - size / 2,
+      size,
+      font,
+      color,
+      rotate: degrees(angle),
+      opacity,
+    });
+  });
+  await applyDocBytes(await pdf.save(), "Wasserzeichen eingefügt.");
+}
+
+/* ---------- Metadaten ---------- */
+
+async function openMetadataModal() {
+  if (!state.bytes) return;
+  try {
+    const pdf = await PDFDocument.load(state.bytes, { ignoreEncryption: true });
+    $("metaTitleIn").value = pdf.getTitle() || "";
+    $("metaAuthor").value = pdf.getAuthor() || "";
+    $("metaSubject").value = pdf.getSubject() || "";
+    $("metaKeywords").value = pdf.getKeywords() || "";
+  } catch (err) { console.warn("Metadaten konnten nicht gelesen werden:", err); }
+  openModal("metaModal");
+}
+
+async function applyMetadata(remove) {
+  const pdf = await PDFDocument.load(state.bytes, { ignoreEncryption: true });
+  if (remove) {
+    pdf.setTitle("");
+    pdf.setAuthor("");
+    pdf.setSubject("");
+    pdf.setKeywords([]);
+    pdf.setCreator("Blattgold");
+    pdf.setProducer("Blattgold");
+  } else {
+    pdf.setTitle($("metaTitleIn").value.trim());
+    pdf.setAuthor($("metaAuthor").value.trim());
+    pdf.setSubject($("metaSubject").value.trim());
+    pdf.setKeywords($("metaKeywords").value.split(",").map((s) => s.trim()).filter(Boolean));
+    pdf.setProducer("Blattgold");
+  }
+  if (remove) {
+    try { pdf.catalog.delete(PDFLibCore.PDFName.of("Metadata")); } catch (err) { /* keine XMP vorhanden */ }
+  }
+  await applyDocBytes(await pdf.save(), remove ? "Metadaten entfernt." : "Metadaten gespeichert.");
+}
+
+/* ---------- Optimieren (Dateigroesse) ---------- */
+
+async function optimizePdf(cfg) {
+  const pdf = await PDFDocument.load(state.bytes, { ignoreEncryption: true });
+  const context = pdf.context;
+  const { PDFName, PDFRawStream } = PDFLibCore;
+  const before = state.bytes.length;
+  let replaced = 0;
+  const maxDim = Number(cfg.maxDim) || 0;
+  for (const [ref, obj] of context.enumerateIndirectObjects()) {
+    if (!(obj instanceof PDFRawStream)) continue;
+    const dict = obj.dict;
+    const subtype = dict.get(PDFName.of("Subtype"));
+    if (!subtype || subtype.toString() !== "/Image") continue;
+    const filter = dict.get(PDFName.of("Filter"));
+    if (!filter || !filter.toString().includes("DCTDecode")) continue;
+    if (dict.get(PDFName.of("SMask"))) continue; /* Transparenz nicht antasten */
+    const cs = dict.get(PDFName.of("ColorSpace"));
+    const csStr = cs ? cs.toString() : "";
+    if (csStr !== "/DeviceRGB" && csStr !== "/DeviceGray") continue;
+    const wN = dict.get(PDFName.of("Width"));
+    const hN = dict.get(PDFName.of("Height"));
+    if (!wN || !hN) continue;
+    const width = wN.asNumber();
+    const height = hN.asNumber();
+    try {
+      const bmp = await createImageBitmap(new Blob([obj.contents], { type: "image/jpeg" }));
+      let tw = width, th = height;
+      if (maxDim > 0 && Math.max(width, height) > maxDim) {
+        const f = maxDim / Math.max(width, height);
+        tw = Math.max(1, Math.round(width * f));
+        th = Math.max(1, Math.round(height * f));
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = tw;
+      canvas.height = th;
+      const c2 = canvas.getContext("2d");
+      c2.fillStyle = "#ffffff";
+      c2.fillRect(0, 0, tw, th);
+      c2.drawImage(bmp, 0, 0, tw, th);
+      if (bmp.close) bmp.close();
+      const outBlob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", (cfg.quality || 70) / 100));
+      if (!outBlob) continue;
+      const outBytes = new Uint8Array(await outBlob.arrayBuffer());
+      if (outBytes.length >= obj.contents.length) continue;
+      const newDict = context.obj({
+        Type: PDFName.of("XObject"),
+        Subtype: PDFName.of("Image"),
+        Width: tw,
+        Height: th,
+        ColorSpace: csStr === "/DeviceGray" ? PDFName.of("DeviceGray") : PDFName.of("DeviceRGB"),
+        BitsPerComponent: 8,
+        Filter: PDFName.of("DCTDecode"),
+        Length: outBytes.length,
+      });
+      context.assign(ref, PDFRawStream.of(newDict, outBytes));
+      replaced++;
+    } catch (err) {
+      console.warn("Bild konnte nicht optimiert werden:", err);
+    }
+  }
+  if (cfg.stripMeta) {
+    try {
+      pdf.setTitle("");
+      pdf.setAuthor("");
+      pdf.setSubject("");
+      pdf.setKeywords([]);
+      pdf.setCreator("Blattgold");
+      pdf.setProducer("Blattgold");
+      pdf.catalog.delete(PDFName.of("Metadata"));
+    } catch (err) { /* ignorieren */ }
+  }
+  const outBytes = await pdf.save();
+  const kb = (n) => (n / 1024).toFixed(0) + " KB";
+  const el = $("optResult");
+  if (el) {
+    el.textContent = replaced
+      ? `${replaced} Bild${replaced === 1 ? "" : "er"} optimiert · ${kb(before)} → ${kb(outBytes.length)}`
+      : `Keine optimierbaren Bilder gefunden · ${kb(outBytes.length)}`;
+  }
+  await applyDocBytes(outBytes, "PDF optimiert.");
+}
+
+/* ---------- Dokument-Menue ---------- */
+
+function closeDocMenu() {
+  $("docMenu").classList.add("hidden");
+  $("btnDocMenu").setAttribute("aria-expanded", "false");
+}
+
+$("btnDocMenu").addEventListener("click", (e) => {
+  e.stopPropagation();
+  const willOpen = $("docMenu").classList.contains("hidden");
+  $("docMenu").classList.toggle("hidden", !willOpen);
+  $("btnDocMenu").setAttribute("aria-expanded", String(willOpen));
+});
+
+document.addEventListener("pointerdown", (e) => {
+  if ($("docMenu").classList.contains("hidden")) return;
+  const btn = $("btnDocMenu");
+  if ($("docMenu").contains(e.target) || e.target === btn || btn.contains(e.target)) return;
+  closeDocMenu();
+});
+
+$("menuOptimize").addEventListener("click", () => {
+  closeDocMenu();
+  if (!state.bytes) return;
+  window.__optDone = false;
+  $("btnOptimizeOk").textContent = "Optimieren";
+  $("optResult").textContent = "";
+  openModal("optimizeModal");
+});
+$("menuHeaderFooter").addEventListener("click", () => { closeDocMenu(); if (state.bytes) openModal("hfModal"); });
+$("menuWatermark").addEventListener("click", () => { closeDocMenu(); if (state.bytes) openModal("watermarkModal"); });
+$("menuMetadata").addEventListener("click", () => { closeDocMenu(); openMetadataModal(); });
+$("menuOutline").addEventListener("click", () => {
+  closeDocMenu();
+  const tab = document.querySelector('.sidebar-tabs .tab[data-tab="outline"]');
+  if (tab) tab.click();
+});
+
+/* ---------- Modal-Verdrahtung ---------- */
+
+$("optQuality").addEventListener("input", (e) => { $("optQVal").textContent = e.target.value; });
+$("wmOpacity").addEventListener("input", (e) => { $("wmOpacityVal").textContent = e.target.value; });
+
+$("btnOptimizeCancel").addEventListener("click", () => closeModal("optimizeModal"));
+$("btnOptimizeOk").addEventListener("click", async () => {
+  if (window.__optDone) { closeModal("optimizeModal"); return; }
+  const btn = $("btnOptimizeOk");
+  btn.disabled = true;
+  try {
+    await optimizePdf({
+      quality: +$("optQuality").value,
+      maxDim: +$("optMaxDim").value,
+      stripMeta: $("optStripMeta").checked,
+    });
+    window.__optDone = true;
+    btn.textContent = "Fertig";
+  } catch (err) {
+    console.error(err);
+    $("optResult").textContent = "Fehler: " + err.message;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("btnHfCancel").addEventListener("click", () => closeModal("hfModal"));
+$("btnHfOk").addEventListener("click", async () => {
+  const btn = $("btnHfOk");
+  btn.disabled = true;
+  try {
+    await applyHeaderFooter({
+      headL: $("hfHeadL").value, headM: $("hfHeadM").value, headR: $("hfHeadR").value,
+      footL: $("hfFootL").value, footM: $("hfFootM").value, footR: $("hfFootR").value,
+      size: +$("hfSize").value, color: $("hfColor").value, range: $("hfRange").value,
+    });
+    closeModal("hfModal");
+  } catch (err) {
+    console.error(err);
+    alert("Kopf-/Fußzeile fehlgeschlagen: " + err.message);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("btnWmCancel").addEventListener("click", () => closeModal("watermarkModal"));
+$("btnWmOk").addEventListener("click", async () => {
+  const btn = $("btnWmOk");
+  btn.disabled = true;
+  try {
+    await applyWatermark({
+      text: $("wmText").value, size: +$("wmSize").value, color: $("wmColor").value,
+      opacity: +$("wmOpacity").value, angle: +$("wmAngle").value, range: $("wmRange").value,
+    });
+    closeModal("watermarkModal");
+  } catch (err) {
+    console.error(err);
+    alert("Wasserzeichen fehlgeschlagen: " + err.message);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("btnMetaCancel").addEventListener("click", () => closeModal("metaModal"));
+$("btnMetaOk").addEventListener("click", async () => {
+  const btn = $("btnMetaOk");
+  btn.disabled = true;
+  try { await applyMetadata(false); closeModal("metaModal"); }
+  catch (err) { console.error(err); alert("Metadaten fehlgeschlagen: " + err.message); }
+  finally { btn.disabled = false; }
+});
+$("btnMetaRemove").addEventListener("click", async () => {
+  const btn = $("btnMetaRemove");
+  btn.disabled = true;
+  try { await applyMetadata(true); closeModal("metaModal"); }
+  catch (err) { console.error(err); alert("Metadaten entfernen fehlgeschlagen: " + err.message); }
+  finally { btn.disabled = false; }
+});
+
+["optimizeModal", "hfModal", "watermarkModal", "metaModal"].forEach((id) => {
+  const m = $(id);
+  m.addEventListener("pointerdown", (e) => {
+    if (e.target !== m) return;
+    m.classList.add("hidden");
+  });
+});
+
+/* ---------- Suche → Schwärzen ---------- */
+
+$("btnSearchRedact").addEventListener("click", () => {
+  const s = state.search;
+  if (!s || !s.matches.length) return;
+  let added = 0;
+  for (const m of s.matches) {
+    if (!state.pageAnnotations[m.page]) state.pageAnnotations[m.page] = [];
+    state.pageAnnotations[m.page].push({
+      type: "redact", x: m.x, y: m.y, w: m.w, h: m.h,
+      angle: m.angle || 0, color: "#000000",
+    });
+    added++;
+  }
+  setSelection(null);
+  state.search = null;
+  $("searchInput").value = "";
+  updateSearchUI();
+  redrawAllOverlays();
+  state.dirty = true;
+  updateChrome();
+  toastInfo(`${added} Treffer zum Schwärzen markiert — Speichern entfernt den Text wirklich aus der Datei.`);
+});
+
+/* ---------- Tabs für mehrere Dokumente ---------- */
+
+function captureCurrentTab() {
+  if (!state.bytes) return;
+  let tab = state.tabs.find((t) => t.id === state.activeTabId);
+  if (!tab) {
+    tab = { id: state.activeTabId || "t" + tabSeq++ };
+    state.tabs.push(tab);
+    state.activeTabId = tab.id;
+  }
+  Object.assign(tab, {
+    name: state.fileName || "Dokument.pdf",
+    bytes: state.bytes,
+    annotations: state.pageAnnotations,
+    formValues: { ...state.formValues },
+    outline: state.outline,
+    currentPage: state.currentPage,
+    savedAt: state.savedAt,
+    dirty: state.dirty,
+  });
+}
+
+async function restoreTab(tab) {
+  state.activeTabId = tab.id;
+  state.bytes = tab.bytes;
+  state.fileName = tab.name;
+  state.pageAnnotations = tab.annotations || [];
+  state.formValues = tab.formValues || {};
+  state.currentPage = tab.currentPage || 0;
+  state.savedAt = tab.savedAt ?? null;
+  state.sel = [];
+  state.extractedText = null;
+  state.extractionPromise = null;
+  state.search = null;
+  resetPageUndo();
+  loading.classList.remove("hidden");
+  try {
+    await loadDocument();
+    state.outline = tab.outline || null;
+    renderOutline();
+    state.dirty = !!tab.dirty;
+    updateChrome();
+    dropZone.classList.add("hidden");
+    viewer.classList.remove("hidden");
+  } finally {
+    loading.classList.add("hidden");
+  }
+}
+
+async function switchTab(id) {
+  if (id === state.activeTabId) return;
+  if (state.bytes) captureCurrentTab();
+  const tab = state.tabs.find((t) => t.id === id);
+  if (!tab || !tab.bytes) return;
+  try {
+    await restoreTab(tab);
+  } catch (err) {
+    console.error(err);
+    alert("Dokument konnte nicht angezeigt werden: " + err.message);
+  }
+  renderTabs();
+}
+
+async function closeTab(id) {
+  const tab = state.tabs.find((t) => t.id === id);
+  if (!tab) return;
+  state.tabs = state.tabs.filter((t) => t.id !== id);
+  if (id !== state.activeTabId) { renderTabs(); return; }
+  state.activeTabId = null;
+  try {
+    await idbPut({
+      id: tab.id,
+      name: tab.name,
+      bytes: tab.bytes,
+      annotations: tab.annotations || [],
+      formValues: tab.formValues || {},
+      outline: tab.outline || null,
+      updatedAt: Date.now(),
+    });
+    pruneRecents();
+  } catch (err) { console.warn("Autosave fehlgeschlagen:", err); }
+  const next = state.tabs[state.tabs.length - 1];
+  if (next) {
+    try { await restoreTab(next); }
+    catch (err) { console.error(err); }
+  } else {
+    closeAllDocs();
+  }
+  renderTabs();
+  renderRecents();
+}
+
+function closeAllDocs() {
+  if (thumbObserver) { thumbObserver.disconnect(); thumbObserver = null; }
+  if (lazyObserver) { lazyObserver.disconnect(); lazyObserver = null; }
+  if (state.pdfDoc) state.pdfDoc.destroy();
+  state.pdfDoc = null;
+  state.bytes = null;
+  state.fileName = null;
+  state.pageAnnotations = [];
+  state.formFields = [];
+  state.formValues = {};
+  state.outline = null;
+  state.extractedText = null;
+  state.extractionPromise = null;
+  state.search = null;
+  state.sel = [];
+  state.currentPage = 0;
+  state.dirty = false;
+  state.savedAt = null;
+  viewer.innerHTML = "";
+  thumbList.innerHTML = "";
+  viewer.classList.add("hidden");
+  dropZone.classList.remove("hidden");
+  updateSearchUI();
+  renderRecents();
+  updateChrome();
+}
+
+function renderTabs() {
+  const strip = $("tabStrip");
+  const bar = $("docTabs");
+  if (!strip || !bar) return;
+  bar.classList.toggle("hidden", state.tabs.length === 0);
+  strip.innerHTML = "";
+  for (const t of state.tabs) {
+    const el = document.createElement("div");
+    el.className = "doc-tab" + (t.id === state.activeTabId ? " active" : "");
+    el.title = t.name || "Dokument.pdf";
+    const name = document.createElement("span");
+    name.className = "doc-tab-name";
+    name.textContent = t.name || "Dokument.pdf";
+    el.appendChild(name);
+    if (t.dirty) {
+      const dot = document.createElement("span");
+      dot.className = "tab-dirty";
+      dot.textContent = "•";
+      el.appendChild(dot);
+    }
+    const close = document.createElement("button");
+    close.className = "tab-close";
+    close.textContent = "×";
+    close.title = "Schließen";
+    close.addEventListener("click", (e) => { e.stopPropagation(); closeTab(t.id); });
+    el.appendChild(close);
+    el.addEventListener("click", () => switchTab(t.id));
+    strip.appendChild(el);
+  }
+}
+
+$("btnTabNew").addEventListener("click", () => fileInput.click());
+
+/* ---------- Autosave (IndexedDB) + Zuletzt verwendet ---------- */
+
+function idbOpen() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open("blattgold", 1);
+    req.onupgradeneeded = () => {
+      if (!req.result.objectStoreNames.contains("docs")) {
+        req.result.createObjectStore("docs", { keyPath: "id" });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function idbPut(doc) {
+  const db = await idbOpen();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("docs", "readwrite");
+    tx.objectStore("docs").put(doc);
+    tx.oncomplete = () => { db.close(); resolve(); };
+    tx.onerror = () => { db.close(); reject(tx.error); };
+  });
+}
+
+async function idbAll() {
+  const db = await idbOpen();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("docs", "readonly");
+    const req = tx.objectStore("docs").getAll();
+    req.onsuccess = () => { db.close(); resolve(req.result || []); };
+    req.onerror = () => { db.close(); reject(req.error); };
+  });
+}
+
+async function idbDelete(id) {
+  const db = await idbOpen();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("docs", "readwrite");
+    tx.objectStore("docs").delete(id);
+    tx.oncomplete = () => { db.close(); resolve(); };
+    tx.onerror = () => { db.close(); reject(tx.error); };
+  });
+}
+
+async function pruneRecents() {
+  try {
+    const all = await idbAll();
+    all.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    for (const doc of all.slice(8)) await idbDelete(doc.id);
+  } catch (err) { /* IndexedDB nicht verfügbar */ }
+}
+
+async function autosaveNow() {
+  if (!state.bytes || !state.dirty || !state.activeTabId) return;
+  try {
+    await idbPut({
+      id: state.activeTabId,
+      name: state.fileName || "Dokument.pdf",
+      bytes: state.bytes,
+      annotations: state.pageAnnotations,
+      formValues: { ...state.formValues },
+      outline: state.outline || null,
+      updatedAt: Date.now(),
+    });
+    pruneRecents();
+  } catch (err) { console.warn("Autosave fehlgeschlagen:", err); }
+}
+setInterval(autosaveNow, 4000);
+
+async function renderRecents() {
+  const list = $("recentsList");
+  const wrapEl = $("recentsWrap");
+  if (!list || !wrapEl) return;
+  let all = [];
+  try { all = await idbAll(); } catch (err) { /* keine IndexedDB */ }
+  all.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  all = all.slice(0, 8);
+  wrapEl.classList.toggle("hidden", all.length === 0);
+  list.innerHTML = "";
+  for (const doc of all) {
+    const li = document.createElement("li");
+    const name = document.createElement("span");
+    name.className = "r-name";
+    name.textContent = doc.name || "Dokument.pdf";
+    name.title = name.textContent;
+    const date = document.createElement("span");
+    date.className = "r-date";
+    try { date.textContent = new Date(doc.updatedAt).toLocaleString("de-DE"); }
+    catch (err) { date.textContent = ""; }
+    const open = document.createElement("button");
+    open.className = "r-open";
+    open.textContent = "Öffnen";
+    open.addEventListener("click", () => restoreRecent(doc));
+    const del = document.createElement("button");
+    del.className = "r-del";
+    del.textContent = "🗑";
+    del.title = "Aus der Liste entfernen";
+    del.addEventListener("click", async () => {
+      try { await idbDelete(doc.id); } catch (err) { /* ignorieren */ }
+      renderRecents();
+    });
+    li.append(name, date, open, del);
+    list.appendChild(li);
+  }
+}
+
+async function restoreRecent(doc) {
+  if (!doc || !doc.bytes) { renderRecents(); return; }
+  if (state.bytes) captureCurrentTab();
+  const tab = {
+    id: doc.id || "t" + tabSeq++,
+    name: doc.name,
+    bytes: doc.bytes,
+    annotations: doc.annotations || [],
+    formValues: doc.formValues || {},
+    outline: doc.outline || null,
+    currentPage: 0,
+    savedAt: null,
+    dirty: true,
+  };
+  const existing = state.tabs.findIndex((t) => t.id === tab.id);
+  if (existing !== -1) state.tabs.splice(existing, 1);
+  state.tabs.push(tab);
+  loading.classList.remove("hidden");
+  try {
+    await restoreTab(tab);
+  } catch (err) {
+    console.error(err);
+    alert("Gespeichertes Dokument konnte nicht geöffnet werden: " + err.message);
+  } finally {
+    loading.classList.add("hidden");
+  }
+  renderTabs();
+  renderRecents();
+}
+
+renderRecents();
 
 /* ---------- Seitenleiste auf schmalen Bildschirmen ---------- */
 

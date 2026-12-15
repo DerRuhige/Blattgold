@@ -55,6 +55,14 @@ async function generateFixtures() {
   }
   await writeFile(join(tmp, "big.pdf"), await big.save());
 
+  const three = await PDFDocument.create();
+  const th = await three.embedFont(StandardFonts.Helvetica);
+  for (let i = 0; i < 3; i++) {
+    const tp = three.addPage([595, 842]);
+    tp.drawText(`Seite ${i + 1} Inhalt`, { x: 60, y: 400, size: 20, font: th });
+  }
+  await writeFile(join(tmp, "three.pdf"), await three.save());
+
   const formPdf = await PDFDocument.create();
   const fpage = formPdf.addPage([595, 842]);
   const fform = formPdf.getForm();
@@ -411,6 +419,164 @@ function inflateAllStreams(buf) {
   await page.waitForTimeout(2000);
   const afterOpen = await page.evaluate(() => ({ pageUndo: pageUndo.stack.length, undoDisabled: document.getElementById("btnUndo").disabled }));
   check("Seiten-Undo nach Dateiwechsel zurückgesetzt", afterOpen.pageUndo === 0 && afterOpen.undoDisabled, JSON.stringify(afterOpen));
+
+  /* 12) Kopf-/Fusszeile, Wasserzeichen, Metadaten, Lesezeichen */
+  await page.setInputFiles("#fileInput", join(tmp, "three.pdf"));
+  await page.waitForTimeout(2500);
+  const openDocMenu = async (item) => {
+    await page.click("#btnDocMenu");
+    await page.click(`#${item}`);
+  };
+  await openDocMenu("menuHeaderFooter");
+  await page.fill("#hfFootM", "Seite {seite} von {seiten}");
+  await page.click("#btnHfOk");
+  await page.waitForTimeout(3000);
+  await openDocMenu("menuWatermark");
+  await page.fill("#wmText", "VERTRAULICH");
+  await page.click("#btnWmOk");
+  await page.waitForTimeout(3000);
+  await openDocMenu("menuMetadata");
+  await page.fill("#metaTitleIn", "E2E Titel");
+  await page.click("#btnMetaOk");
+  await page.waitForTimeout(3000);
+  await page.click('.sidebar-tabs .tab[data-tab="outline"]');
+  await page.waitForTimeout(200);
+  await page.click("#btnBookmarkAdd");
+  await page.evaluate(() => { state.currentPage = 2; });
+  await page.click("#btnBookmarkAdd");
+  await page.evaluate(() => { state.outline[0].title = "Intro"; });
+  await page.waitForTimeout(200);
+  const bmList = await page.evaluate(() => document.querySelectorAll("#outlineList li").length);
+  const hfFile = join(tmp, "doc_tools.pdf");
+  await writeFile(hfFile, Buffer.from(await saveB64(), "base64"));
+  const hfTxt = await extractText(hfFile);
+  let metaTitle = null;
+  try { metaTitle = (await PDFDocument.load(await readFile(hfFile))).getTitle(); } catch (e) { metaTitle = "ERR:" + e.message; }
+  let bm = null;
+  try {
+    const bdoc = await pdfjs.getDocument({ data: new Uint8Array(await readFile(hfFile)), verbosity: 0 }).promise;
+    const ol = (await bdoc.getOutline()) || [];
+    bm = {
+      titles: ol.map((o) => o.title),
+      pages: await Promise.all(ol.map(async (o) => {
+        let dest = o.dest;
+        if (typeof dest === "string") dest = await bdoc.getDestination(dest);
+        return dest && dest[0] ? await bdoc.getPageIndex(dest[0]) : -1;
+      })),
+    };
+  } catch (e) { bm = { error: e.message }; }
+  check("Kopf-/Fusszeile: Seitenzahlen im Text",
+    hfTxt.includes("Seite 1 von 3") && hfTxt.includes("Seite 3 von 3"),
+    JSON.stringify(hfTxt.slice(0, 120)));
+  check("Wasserzeichen: Text extractierbar", hfTxt.includes("VERTRAULICH"));
+  check("Metadaten: Titel gesetzt", metaTitle === "E2E Titel", String(metaTitle));
+  check("Lesezeichen: Titel + Zielseiten in der Datei",
+    bmList === 2 && JSON.stringify(bm.titles) === JSON.stringify(["Intro", "Seite 3"]) &&
+      JSON.stringify(bm.pages) === JSON.stringify([0, 2]),
+    `liste=${bmList}, outline=${JSON.stringify(bm)}`);
+
+  /* 13) Optimieren: JPEG-Bilder neu komprimieren */
+  const imgB64 = await page.evaluate(async () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1200; canvas.height = 800;
+    const c = canvas.getContext("2d");
+    c.fillStyle = "#fff"; c.fillRect(0, 0, 1200, 800);
+    for (let i = 0; i < 3000; i++) {
+      c.fillStyle = `hsl(${Math.random() * 360},60%,${30 + Math.random() * 40}%)`;
+      c.fillRect(Math.random() * 1200, Math.random() * 800, 12, 12);
+    }
+    const blob = await new Promise((r) => canvas.toBlob(r, "image/jpeg", 0.95));
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const pdf = await PDFLib.PDFDocument.create();
+    for (let i = 0; i < 3; i++) {
+      const img = await pdf.embedJpg(bytes);
+      const p = pdf.addPage([595, 842]);
+      p.drawImage(img, { x: 47, y: 100, width: 500, height: 640 });
+    }
+    const out = await pdf.save();
+    let s = "";
+    for (let i = 0; i < out.length; i += 8000) s += String.fromCharCode.apply(null, out.subarray(i, i + 8000));
+    return btoa(s);
+  });
+  const imgFile = join(tmp, "img.pdf");
+  await writeFile(imgFile, Buffer.from(imgB64, "base64"));
+  await page.setInputFiles("#fileInput", imgFile);
+  await page.waitForFunction(() => state.fileName === "img.pdf" && state.rendering === false, null, { timeout: 60000 });
+  await page.waitForTimeout(1000);
+  const sizeBefore = await page.evaluate(() => state.bytes.length);
+  await openDocMenu("menuOptimize");
+  await page.click("#btnOptimizeOk");
+  await page.waitForFunction((before) => state.bytes && state.bytes.length < before, sizeBefore, { timeout: 45000 })
+    .catch(() => {});
+  await page.waitForTimeout(1500);
+  const sizeAfter = await page.evaluate(() => state.bytes.length);
+  const optResult = await page.evaluate(() => document.getElementById("optResult").textContent);
+  await page.click("#btnOptimizeOk"); /* Jetzt "Fertig": schließt */
+  check("Optimieren: Datei kleiner, Seitenzahl unveraendert",
+    sizeAfter < sizeBefore && (await page.evaluate(() => state.pdfDoc.numPages)) === 3,
+    `${sizeBefore} → ${sizeAfter} (${optResult})`);
+
+  /* 14) Volltextsuche → alle Treffer schwaerzen */
+  await page.setInputFiles("#fileInput", join(tmp, "stress.pdf"));
+  await page.waitForTimeout(2500);
+  await page.keyboard.press("Control+f");
+  await page.fill("#searchInput", "Spalte");
+  let srMatches = 0;
+  for (let t = 0; t < 20; t++) {
+    await page.waitForTimeout(600);
+    srMatches = await page.evaluate(() => (state.search && state.search.matches.length) || 0);
+    if (srMatches > 0) break;
+  }
+  const srBtnVisible = await page.evaluate(() => !document.getElementById("btnSearchRedact").hidden);
+  await page.click("#btnSearchRedact");
+  await page.waitForTimeout(500);
+  const srAnns = await page.evaluate(() => state.pageAnnotations[0].filter((a) => a.type === "redact").length);
+  const srFile = join(tmp, "search_redacted.pdf");
+  await writeFile(srFile, Buffer.from(await saveB64(), "base64"));
+  const srTxt = await extractText(srFile);
+  check("Suche-Schwaerzen: Treffer aus Datei entfernt",
+    srMatches >= 15 && srBtnVisible && srAnns >= 15 && !srTxt.includes("Spalte") && srTxt.includes("Schraeg stehender Text"),
+    `treffer=${srMatches}, anns=${srAnns}, btn=${srBtnVisible}`);
+
+  /* 15) Tabs: Dokumentwechsel behaelt Zustand */
+  const stressTabId = await page.evaluate(() => state.activeTabId);
+  await page.evaluate(() => {
+    state.pageAnnotations[0].push({ type: "text", x: 80, y: 780, text: "TABMARKER", size: 12, color: "#000000", family: "sans", bold: false });
+    state.dirty = true;
+  });
+  await page.setInputFiles("#fileInput", join(tmp, "colortest2.pdf"));
+  await page.waitForTimeout(2500);
+  const tabInfo = await page.evaluate(() => ({
+    shown: !document.getElementById("docTabs").classList.contains("hidden"),
+    count: state.tabs.length,
+  }));
+  await page.evaluate((id) => switchTab(id), stressTabId);
+  await page.waitForFunction(() => document.querySelectorAll(".page-wrap").length === 3, null, { timeout: 20000 }).catch(() => {});
+  await page.waitForTimeout(1200);
+  const marker = await page.evaluate(() => state.pageAnnotations[0].some((a) => a.type === "text" && a.text === "TABMARKER"));
+  check("Tabs: zurueckwechseln behaelt Annotationen",
+    tabInfo.shown && tabInfo.count >= 4 && marker,
+    `${JSON.stringify(tabInfo)} marker=${marker}`);
+
+  /* 16) Autosave (IndexedDB) + Zuletzt verwendet */
+  await page.waitForTimeout(5000);
+  const idbCount = await page.evaluate(async () => (await idbAll()).length);
+  await page.reload({ waitUntil: "networkidle" });
+  await page.waitForTimeout(2500);
+  const recents = await page.evaluate(() => ({
+    visible: !document.getElementById("recentsWrap").hidden,
+    items: document.querySelectorAll("#recentsList li").length,
+  }));
+  await page.click("#recentsList li .r-open");
+  await page.waitForFunction(() => !document.getElementById("viewer").classList.contains("hidden"), null, { timeout: 20000 }).catch(() => {});
+  await page.waitForTimeout(1500);
+  const restored = await page.evaluate(() => ({
+    pages: state.pdfDoc ? state.pdfDoc.numPages : 0,
+    tabs: state.tabs.length,
+  }));
+  check("Autosave + Zuletzt verwendet: Wiederherstellung",
+    idbCount > 0 && recents.items > 0 && restored.pages > 0 && restored.tabs > 0,
+    `idb=${idbCount}, recents=${JSON.stringify(recents)}, restore=${JSON.stringify(restored)}`);
 
   check("Keine JS-Fehler", jsErrors === 0, `Fehler=${jsErrors}`);
 
