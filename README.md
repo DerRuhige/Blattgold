@@ -24,6 +24,10 @@ Ein datenschutzfreundlicher PDF-Editor im Stil von Adobe Acrobat – Made in Eur
 - **Volltextsuche** – mit Treffernavigation (`Strg + F`) und „Alle Treffer schwärzen“
 - **Dokument-Werkzeuge** („Mehr“-Menür) – Optimieren (Dateigröße), Kopf-/Fußzeilen, Seitenzahlen & Bates-Nummerierung, Wasserzeichen, Metadaten ansehen/bearbeiten/entfernen, Lesezeichen (Outline)
 - **OCR / Texterkennung** – Scans werden per Tesseract.js direkt im Browser lesbar gemacht: unsichtbare Textebene → durchsuchbar, kopierbar, schwärzbar (Deutsch + Englisch)
+- **Messen** (Taste `M`) – Abstand aufziehen, Länge wird live in cm angezeigt und mit Linie + Beschriftung in die PDF gezeichnet
+- **Dateianhänge** – in der PDF steckende Dateien ansehen, herunterladen, entfernen oder neue anhängen
+- **Text exportieren** – den kompletten Dokumenttext als `.txt` speichern (inkl. OCR-Textebene)
+- **Als App installierbar (PWA)** – Blattgold lässt sich als eigenes App-Fenster installieren und funktioniert offline
 - **Stempel** – GEPRÜFT, ENTWURF, EINGANG, DUPLIKAT oder eigener Text, klickbar platzieren, danach wie Text frei verschiebbar
 - **Autosave & Zuletzt verwendet** – ungespeicherte Änderungen werden alle 4 Sekunden lokal (IndexedDB) gesichert und lassen sich über die Startseite wiederherstellen
 - **Undo/Redo** – über alle Bearbeitungsschritte, inklusive Seitenoperationen (`Strg + Z` / `Strg + Y`)
@@ -40,6 +44,10 @@ Ein datenschutzfreundlicher PDF-Editor im Stil von Adobe Acrobat – Made in Eur
 - **Stempel-Tool**: GEPRÜFT / ENTWURF / EINGANG / DUPLIKAT oder eigener Text, mit Farbe, Größe und Winkel (diagonal/horizontal) – im Modal konfigurieren, per Klick auf der Seite platzieren, danach wie ein Text-Annotation verschiebbar und löschbar
 - **Bates-Nummerierung**: neuer Platzhalter `{bates}` in Kopf-/Fußzeilen, mit Präfix und Startwert (z. B. `E2E-` + Start 7 → `E2E-000007`, seitenweise aufsteigend)
 - **Optimieren unterstützt jetzt alle Bildformate**: auch PNG/Flate-komprimierte Bilder werden dekodiert (inkl. PNG-Predictor) und als JPEG neu komprimiert, wenn das kleiner ist
+- **Als App installierbar (PWA)**: Web-App-Manifest, App-Icons und Service Worker – Blattgold lässt sich über den „App“-Button (bzw. das Installationssymbol im Browser) als eigenständige App installieren und startet danach auch offline. PDFs werden weiterhin nie gespeichert
+- **Messwerkzeug** (Taste `M`): Abstand aufziehen — die Länge wird während des Ziehens live in cm angezeigt und als Linie mit Punkten und cm-Beschriftung in die PDF gezeichnet (skaliert mit, verschiebbar wie jede Annotation)
+- **Dateianhänge**: im „Mehr“-Menü Anhänge der PDF ansehen und herunterladen, entfernen oder eigene Dateien anhängen (multipartäre PDFs nach ISO 32000)
+- **Text exportieren**: kompletter Dokumenttext (alle Seiten) als `.txt` herunterladen — praktisch auch für frisch per OCR erkennete Scans
 
 **1.5**
 - **Dokument-Werkzeuge-Menür** („Mehr“ in der Topbar) mit fünf neuen Werkzeugen:
@@ -102,6 +110,10 @@ python3 -m http.server 8080
 # → http://localhost:8080
 ```
 
+### Als App installieren
+
+Blattgold ist eine PWA: In Chrome/Edge auf den **App**-Button oben rechts klicken (oder das Installationssymbol in der Adressleiste) — danach öffnet Blattgold als eigenes Fenster ohne Browser-Leiste und funktioniert auch offline. Die Installation ist optional; im Browser läuft alles wie gewohnt.
+
 ### Tests (E2E)
 
 Die E2E-Suite treibt die App in Headless-Chromium und prüft u. a. Schwärzen, Formulare, Passwortschutz, Multi-Select, Seiten-Undo und Lazy-Rendering. Sie läuft bei jedem Push auch in GitHub Actions (`.github/workflows/ci.yml`).
@@ -124,8 +136,11 @@ blattgold/
 │   └── app.js            Gesamte Logik: Rendering, Werkzeuge, Speichern
 ├── tests/
 │   └── e2e.mjs           E2E-Suite (Playwright, generiert eigene Test-PDFs)
+├── manifest.webmanifest  PWA-Manifest (App-Installation)
+├── sw.js                Service Worker (offline-fähig)
 ├── assets/
-│   └── readme-banner.png
+│   ├── readme-banner.png
+│   └── icon-192/512.png  App-Icons
 ├── .github/
 │   └── workflows/ci.yml  GitHub Actions: E2E-Tests bei jedem Push
 ├── netlify.toml          Hosting-Konfiguration
@@ -138,7 +153,7 @@ blattgold/
 
 | Kürzel | Funktion |
 |---|---|
-| `1`–`9`, `0`, `U`, `R` | Werkzeug wählen |
+| `1`–`9`, `0`, `U`, `R`, `M` | Werkzeug wählen |
 | `Esc` | Auswahlwerkzeug / Modal schließen |
 | `Strg/Cmd + S` | Speichern |
 | `Strg/Cmd + O` | Öffnen |

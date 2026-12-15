@@ -1051,3 +1051,34 @@ select, #sizePicker, #aiKeyInput, #aiInput, .export-row input, .protect-fields i
   transition: width 0.25s ease;
 }
 #ocrStatus { min-height: 18px; }
+
+/* --- Runde 3: Anhaenge --- */
+.attach-list {
+  list-style: none;
+  margin: 0 0 10px;
+  padding: 0;
+  max-height: 240px;
+  overflow-y: auto;
+  border: 1px solid var(--border, #E5E7EB);
+  border-radius: 8px;
+}
+.attach-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border, #F3F4F6);
+  font-size: 13px;
+}
+.attach-list li:last-child { border-bottom: none; }
+.attach-list .attach-empty { color: #6B7280; justify-content: center; }
+.attach-list .attach-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.attach-list .attach-size { color: #6B7280; white-space: nowrap; }
+.attach-btn { padding: 4px 8px; font-size: 12px; }

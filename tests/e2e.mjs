@@ -648,6 +648,86 @@ function inflateAllStreams(buf) {
     /RECHNUNG/.test(ocrTxt) && /2024/.test(ocrTxt),
     JSON.stringify(ocrTxt.slice(0, 160)));
 
+  /* 19) PWA: Manifest, Service Worker, Icons, Install-Button */
+  let pwaInfo = null;
+  for (let t = 0; t < 20; t++) {
+    await page.waitForTimeout(500);
+    pwaInfo = await page.evaluate(async () => {
+      const link = document.querySelector('link[rel="manifest"]');
+      const manifestOk = link ? await fetch(link.getAttribute("href")).then((r) => r.ok).catch(() => false) : false;
+      const reg = await navigator.serviceWorker.getRegistration().catch(() => null);
+      const swFile = await fetch("/sw.js").then((r) => r.ok).catch(() => false);
+      const icon192 = await fetch("/assets/icon-192.png").then((r) => r.ok).catch(() => false);
+      const icon512 = await fetch("/assets/icon-512.png").then((r) => r.ok).catch(() => false);
+      return {
+        manifestLink: !!link, manifestOk, sw: !!reg, swFile, icon192, icon512,
+        installHidden: document.getElementById("btnInstall").classList.contains("hidden"),
+      };
+    });
+    if (pwaInfo.sw) break;
+  }
+  check("PWA: Manifest, Service Worker, Icons",
+    pwaInfo.manifestLink && pwaInfo.manifestOk && pwaInfo.sw && pwaInfo.swFile && pwaInfo.icon192 && pwaInfo.icon512,
+    JSON.stringify(pwaInfo));
+
+  /* 20) Anhaenge: Datei einbetten und in der gespeicherten PDF verifizieren */
+  const attachSrc = join(tmp, "anhang.txt");
+  await writeFile(attachSrc, "E2E-Anhang Inhalt 12345");
+  await openDocMenu("menuAttach");
+  await page.setInputFiles("#attachInput", attachSrc);
+  await page.waitForTimeout(400);
+  const attachRows = await page.evaluate(() =>
+    [...document.querySelectorAll("#attachList li")].filter((li) => !li.classList.contains("attach-empty")).length);
+  await page.click("#btnAttachApply");
+  await page.waitForTimeout(3000);
+  const attachB64 = await saveB64();
+  const attachFile = join(tmp, "attached.pdf");
+  await writeFile(attachFile, Buffer.from(attachB64, "base64"));
+  let attCheck = null;
+  try {
+    const adoc = await pdfjs.getDocument({ data: new Uint8Array(await readFile(attachFile)), verbosity: 0 }).promise;
+    const atts = await adoc.getAttachments();
+    const vals = Object.values(atts || {});
+    attCheck = {
+      names: vals.map((a) => a.filename),
+      ok: vals.some((a) => a.filename === "anhang.txt" && Buffer.from(a.content).toString().includes("E2E-Anhang")),
+    };
+  } catch (e) { attCheck = { error: e.message }; }
+  check("Anhaenge: Datei eingebettet + Inhalt korrekt",
+    attachRows === 1 && attCheck.ok, `rows=${attachRows}, ${JSON.stringify(attCheck)}`);
+
+  /* 21) Messwerkzeug: Strecke ziehen, Beschriftung in der Datei */
+  await page.click('.tool[data-tool="measure"]');
+  const mBox = await page.locator('.page-wrap[data-page-index="0"]').boundingBox();
+  await page.mouse.move(mBox.x + 80, mBox.y + 500);
+  await page.mouse.down();
+  await page.mouse.move(mBox.x + 300, mBox.y + 500, { steps: 5 });
+  await page.mouse.up();
+  await page.waitForTimeout(250);
+  const measureInfo = await page.evaluate(() => {
+    const a = (state.pageAnnotations[0] || []).find((x) => x.type === "measure");
+    if (!a) return null;
+    return { label: measureLabelPt(a.x1, a.y1, a.x2, a.y2) };
+  });
+  const measureFile = join(tmp, "measured.pdf");
+  await writeFile(measureFile, Buffer.from(await saveB64(), "base64"));
+  const measureTxt = await extractText(measureFile);
+  check("Messen: Strecke mit cm-Beschriftung in der Datei",
+    !!measureInfo && measureTxt.includes(measureInfo.label),
+    `ann=${JSON.stringify(measureInfo)}, gefunden=${measureInfo ? measureTxt.includes(measureInfo.label) : false}`);
+
+  /* 22) Text-Export als .txt */
+  const [txtDl] = await Promise.all([
+    page.waitForEvent("download", { timeout: 30000 }),
+    openDocMenu("menuExportText"),
+  ]);
+  const txtPath = join(tmp, "export.txt");
+  await txtDl.saveAs(txtPath);
+  const txtContent = await readFile(txtPath, "utf8");
+  check("Text-Export: .txt mit Seiten und erkanntem Text",
+    txtContent.includes("Seite 1") && /RECHNUNG/.test(txtContent),
+    JSON.stringify(txtContent.slice(0, 100)));
+
   check("Keine JS-Fehler", jsErrors === 0, `Fehler=${jsErrors}`);
 
   await browser.close();

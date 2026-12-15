@@ -632,6 +632,14 @@ function drawAnnotations(pageIndex, overlay, viewport) {
         ctx.lineTo(x2 - len * Math.cos(ang + 0.42), y2 - len * Math.sin(ang + 0.42));
         ctx.stroke();
       }
+    } else if (a.type === "measure") {
+      const [x1, y1] = viewport.convertToViewportPoint(a.x1, a.y1);
+      const [x2, y2] = viewport.convertToViewportPoint(a.x2, a.y2);
+      strokeMeasure(ctx, x1, y1, x2, y2, a.color, (a.lineWidth || 1) * state.scale);
+      drawMeasureLabel(
+        ctx, (x1 + x2) / 2, (y1 + y2) / 2,
+        measureLabelPt(a.x1, a.y1, a.x2, a.y2), a.color, state.scale
+      );
     } else if (a.type === "image") {
       const [x, yTop] = viewport.convertToViewportPoint(a.x, a.y + a.h);
       const img = new Image();
@@ -709,7 +717,7 @@ function bboxOfAnnotation(a, viewport, scale) {
     const w = Math.max(...lines.map((l) => l.length)) * a.size * 0.62;
     const h = lines.length * a.size * 1.25;
     corners = [[a.x, a.y], [a.x + w, a.y], [a.x, a.y - h], [a.x + w, a.y - h]];
-  } else if (a.type === "line" || a.type === "arrow") {
+  } else if (a.type === "line" || a.type === "arrow" || a.type === "measure") {
     corners = [[a.x1, a.y1], [a.x2, a.y2]];
   } else {
     corners = [[a.x, a.y], [a.x + a.w, a.y], [a.x, a.y + a.h], [a.x + a.w, a.y + a.h]];
@@ -737,7 +745,7 @@ function hitTestAnnotation(pageIndex, viewport, scale, px, py) {
 function moveAnnotation(a, dx, dy) {
   if (a.type === "draw") {
     a.points = a.points.map((p) => [p[0] + dx, p[1] + dy]);
-  } else if (a.type === "line" || a.type === "arrow") {
+  } else if (a.type === "line" || a.type === "arrow" || a.type === "measure") {
     a.x1 += dx; a.y1 += dy;
     a.x2 += dx; a.y2 += dy;
   } else {
@@ -761,7 +769,7 @@ function clampAnnotation(a, pw, ph) {
   const cy = (v) => Math.min(Math.max(v, 0), ph);
   if (a.type === "draw") {
     a.points = a.points.map((p) => [cx(p[0]), cy(p[1])]);
-  } else if (a.type === "line" || a.type === "arrow") {
+  } else if (a.type === "line" || a.type === "arrow" || a.type === "measure") {
     a.x1 = cx(a.x1); a.y1 = cy(a.y1);
     a.x2 = cx(a.x2); a.y2 = cy(a.y2);
   } else if (a.angle === undefined && a.w !== undefined) {
@@ -881,7 +889,7 @@ function attachOverlayHandlers(overlay, pageIndex, page, viewport, scale) {
       else openSignatureModal(() => placeSignature(overlay, p, pageIndex, viewport));
       return;
     }
-    if (["draw", "highlight", "whiteout", "redact", "rect", "ellipse", "line", "arrow"].includes(state.tool)) {
+    if (["draw", "highlight", "whiteout", "redact", "rect", "ellipse", "line", "arrow", "measure"].includes(state.tool)) {
       drag = { mode: state.tool, start: p };
       currentPoints = [p];
       return;
@@ -996,6 +1004,10 @@ function attachOverlayHandlers(overlay, pageIndex, page, viewport, scale) {
         ctx.lineTo(p.x - len * Math.cos(ang + 0.42), p.y - len * Math.sin(ang + 0.42));
         ctx.stroke();
       }
+    } else if (drag.mode === "measure") {
+      redraw();
+      const ctx = getOverlayCtx(overlay);
+      drawMeasurePreview(ctx, viewport, scale, drag.start, p, state.color, shapeLineWidth());
     }
   });
 
@@ -1064,6 +1076,19 @@ function attachOverlayHandlers(overlay, pageIndex, page, viewport, scale) {
         const [x2, y2] = toPdf(p.x, p.y);
         state.pageAnnotations[pageIndex].push({
           type: d.mode,
+          x1, y1, x2, y2,
+          color: state.color,
+          lineWidth: shapeLineWidth(),
+        });
+        setSelection([{ page: pageIndex, idx: state.pageAnnotations[pageIndex].length - 1 }]);
+        pushHistory();
+      }
+    } else if (d.mode === "measure") {
+      if (Math.hypot(p.x - d.start.x, p.y - d.start.y) > 6) {
+        const [x1, y1] = toPdf(d.start.x, d.start.y);
+        const [x2, y2] = toPdf(p.x, p.y);
+        state.pageAnnotations[pageIndex].push({
+          type: "measure",
           x1, y1, x2, y2,
           color: state.color,
           lineWidth: shapeLineWidth(),
@@ -1465,6 +1490,63 @@ function placeStamp(overlay, p, pageIndex, viewport) {
   toastInfo("Stempel platziert.");
 }
 
+/* --- Messwerkzeug: Laenge in PDF-Punkt → cm --- */
+function measureLabelPt(x1, y1, x2, y2) {
+  const cm = (Math.hypot(x2 - x1, y2 - y1) * 2.54) / 72;
+  return cm.toFixed(2).replace(".", ",") + " cm";
+}
+
+function strokeMeasure(ctx, x1, y1, x2, y2, color, widthPx) {
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = widthPx;
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.stroke();
+  const r = Math.max(2.5, widthPx * 1.4);
+  for (const [ex, ey] of [[x1, y1], [x2, y2]]) {
+    ctx.beginPath();
+    ctx.arc(ex, ey, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function drawMeasureLabel(ctx, mx, my, text, color, scale) {
+  const fs = Math.max(10, Math.round(11 * scale));
+  ctx.font = `600 ${fs}px system-ui, sans-serif`;
+  const tw = ctx.measureText(text).width;
+  const padX = 4, padY = 3, lh = fs + padY * 2;
+  const bx = mx - tw / 2 - padX, by = my - lh - 8;
+  ctx.fillStyle = "rgba(255,255,255,0.92)";
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.roundRect ? ctx.roundRect(bx, by, tw + padX * 2, lh, 4) : ctx.rect(bx, by, tw + padX * 2, lh);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = color;
+  ctx.textBaseline = "top";
+  ctx.fillText(text, bx + padX, by + padY);
+}
+
+function drawMeasurePreview(ctx, viewport, scale, start, cur, color, lineWidth) {
+  const [x1, y1] = viewport.convertToViewportPoint(
+    ...viewport.convertToPdfPoint(start.x, start.y)
+  );
+  const [x2, y2] = viewport.convertToViewportPoint(
+    ...viewport.convertToPdfPoint(cur.x, cur.y)
+  );
+  strokeMeasure(ctx, x1, y1, x2, y2, color, lineWidth * scale);
+  const [px1, py1] = viewport.convertToPdfPoint(start.x, start.y);
+  const [px2, py2] = viewport.convertToPdfPoint(cur.x, cur.y);
+  drawMeasureLabel(
+    ctx, (x1 + x2) / 2, (y1 + y2) / 2,
+    measureLabelPt(px1, py1, px2, py2), color, scale
+  );
+}
+
 function fileToDataUrl(file) {
   return new Promise((resolve, reject) => {
     const r = new FileReader();
@@ -1673,6 +1755,29 @@ async function buildPdfBytes() {
               lineCap: 1,
             });
           }
+        } else if (a.type === "measure") {
+          const mColor = hexToRgb(a.color);
+          const mWidth = a.lineWidth || 1;
+          page.drawLine({
+            start: { x: a.x1, y: a.y1 }, end: { x: a.x2, y: a.y2 },
+            thickness: mWidth, color: mColor, lineCap: 1,
+          });
+          const dot = Math.max(1.5, mWidth * 1.4);
+          for (const [ex, ey] of [[a.x1, a.y1], [a.x2, a.y2]]) {
+            page.drawCircle({ x: ex, y: ey, size: dot, color: mColor });
+          }
+          const mx = (a.x1 + a.x2) / 2, my = (a.y1 + a.y2) / 2;
+          const label = measureLabelPt(a.x1, a.y1, a.x2, a.y2);
+          const font = fonts.sans;
+          const tw = font.widthOfTextAtSize(label, 9);
+          page.drawRectangle({
+            x: mx - tw / 2 - 3, y: my + 5, width: tw + 6, height: 13,
+            color: rgb(1, 1, 1), opacity: 0.92,
+            borderColor: mColor, borderWidth: 0.5,
+          });
+          page.drawText(escapeWinAnsi(label), {
+            x: mx - tw / 2, y: my + 8, size: 9, font, color: mColor,
+          });
         } else if (a.type === "image") {
           const b64 = a.dataUrl.split(",")[1];
           const imgBytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
@@ -2124,8 +2229,8 @@ function toastInfo(message) {
   t._timer = setTimeout(() => t.classList.remove("show"), 5000);
 }
 
-function downloadBytes(bytes, filename) {
-  const blob = new Blob([bytes], { type: "application/pdf" });
+function downloadBytes(bytes, filename, type) {
+  const blob = new Blob([bytes], { type: type || "application/pdf" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -2481,6 +2586,7 @@ document.addEventListener("keydown", (e) => {
     "1": "select", "2": "text", "3": "draw", "4": "highlight", "5": "whiteout",
     "6": "rect", "7": "line", "8": "arrow", "9": "ellipse", "0": "image",
     "u": "signature", "U": "signature", "r": "redact", "R": "redact",
+    "m": "measure", "M": "measure",
   };
   if (map[e.key]) {
     if (map[e.key] === "signature" && !state.signatureDataUrl) openSignatureModal();
@@ -2494,7 +2600,7 @@ document.addEventListener("keydown", (e) => {
     if (!$("protectModal").classList.contains("hidden")) {
       $("protectModal").classList.add("hidden");
     }
-    ["optimizeModal", "hfModal", "watermarkModal", "metaModal", "stampModal", "ocrModal"].forEach((id) => $(id).classList.add("hidden"));
+    ["optimizeModal", "hfModal", "watermarkModal", "metaModal", "stampModal", "ocrModal", "attachModal"].forEach((id) => $(id).classList.add("hidden"));
     closeDocMenu();
     $("exportModal").classList.add("hidden");
     setSidebarOpen(false);
@@ -3496,7 +3602,7 @@ $("btnMetaRemove").addEventListener("click", async () => {
   finally { btn.disabled = false; }
 });
 
-["optimizeModal", "hfModal", "watermarkModal", "metaModal", "stampModal", "ocrModal"].forEach((id) => {
+["optimizeModal", "hfModal", "watermarkModal", "metaModal", "stampModal", "ocrModal", "attachModal"].forEach((id) => {
   const m = $(id);
   m.addEventListener("pointerdown", (e) => {
     if (e.target !== m) return;
@@ -4129,4 +4235,163 @@ window.addEventListener("beforeunload", (e) => {
     e.preventDefault();
     e.returnValue = "";
   }
+});
+
+/* ---------- Messwerkzeug-Hinweis ist im Tool selbst; hier: Dateianhaenge ---------- */
+
+let attachWorking = [];
+
+function mimeForName(name) {
+  const ext = (String(name).split(".").pop() || "").toLowerCase();
+  const map = {
+    pdf: "application/pdf", txt: "text/plain", md: "text/markdown", csv: "text/csv",
+    json: "application/json", xml: "application/xml", html: "text/html",
+    png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp",
+    zip: "application/zip",
+    docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    mp3: "audio/mpeg", mp4: "video/mp4",
+  };
+  return map[ext] || "application/octet-stream";
+}
+
+function formatBytes(n) {
+  if (n < 1024) return n + " B";
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1).replace(".", ",") + " KB";
+  return (n / (1024 * 1024)).toFixed(1).replace(".", ",") + " MB";
+}
+
+function renderAttachList() {
+  const ul = $("attachList");
+  ul.innerHTML = "";
+  if (!attachWorking.length) {
+    const li = document.createElement("li");
+    li.className = "attach-empty";
+    li.textContent = "Keine Anhänge in dieser PDF.";
+    ul.appendChild(li);
+    return;
+  }
+  attachWorking.forEach((it, i) => {
+    const li = document.createElement("li");
+    const name = document.createElement("span");
+    name.className = "attach-name";
+    name.textContent = it.name;
+    name.title = it.name;
+    const size = document.createElement("span");
+    size.className = "attach-size";
+    size.textContent = formatBytes(it.bytes.length);
+    const dl = document.createElement("button");
+    dl.className = "btn attach-btn";
+    dl.textContent = "Herunterladen";
+    dl.addEventListener("click", () => downloadBytes(it.bytes, it.name, mimeForName(it.name)));
+    const rm = document.createElement("button");
+    rm.className = "btn attach-btn";
+    rm.textContent = "Entfernen";
+    rm.addEventListener("click", () => { attachWorking.splice(i, 1); renderAttachList(); });
+    li.append(name, size, dl, rm);
+    ul.appendChild(li);
+  });
+}
+
+$("menuAttach").addEventListener("click", async () => {
+  closeDocMenu();
+  if (!state.pdfDoc) return;
+  attachWorking = [];
+  try {
+    const atts = await state.pdfDoc.getAttachments();
+    for (const key of Object.keys(atts || {})) {
+      const a = atts[key];
+      attachWorking.push({ name: a.filename || key, bytes: a.content });
+    }
+  } catch (err) { console.warn("Anhänge lesen fehlgeschlagen:", err); }
+  renderAttachList();
+  openModal("attachModal");
+});
+
+$("btnAttachAdd").addEventListener("click", () => $("attachInput").click());
+$("attachInput").addEventListener("change", async (e) => {
+  for (const f of e.target.files) {
+    const buf = new Uint8Array(await f.arrayBuffer());
+    attachWorking.push({ name: f.name, bytes: buf });
+  }
+  e.target.value = "";
+  renderAttachList();
+});
+$("btnAttachCancel").addEventListener("click", () => closeModal("attachModal"));
+$("btnAttachApply").addEventListener("click", async () => {
+  const btn = $("btnAttachApply");
+  btn.disabled = true;
+  try {
+    const pdf = await PDFDocument.load(state.bytes, { ignoreEncryption: true });
+    const { PDFName: PN, PDFDict: PD } = PDFLibCore;
+    const names = pdf.catalog.lookupMaybe(PN.of("Names"), PD);
+    if (names) names.delete(PN.of("EmbeddedFiles"));
+    pdf.catalog.delete(PN.of("AF"));
+    for (const it of attachWorking) {
+      await pdf.attach(it.bytes, it.name, {
+        mimeType: mimeForName(it.name),
+        creationDate: new Date(),
+        modificationDate: new Date(),
+      });
+    }
+    await applyDocBytes(
+      await pdf.save(),
+      attachWorking.length ? `Anhänge aktualisiert (${attachWorking.length}).` : "Anhänge entfernt."
+    );
+    closeModal("attachModal");
+  } catch (err) {
+    console.error(err);
+    alert("Anhänge fehlgeschlagen: " + err.message);
+  } finally { btn.disabled = false; }
+});
+
+/* ---------- Text-Export (.txt) ---------- */
+
+$("menuExportText").addEventListener("click", async () => {
+  closeDocMenu();
+  if (!state.pdfDoc) return;
+  loading.classList.remove("hidden");
+  try {
+    const parts = [];
+    for (let i = 0; i < state.pdfDoc.numPages; i++) {
+      const lines = await getTextItems(i);
+      parts.push(`— Seite ${i + 1} —`, ...lines.map((l) => l.text), "");
+    }
+    const name = (state.fileName || "dokument").replace(/\.pdf$/i, "");
+    downloadBytes(new TextEncoder().encode(parts.join("\n")), name + ".txt", "text/plain");
+    toastInfo("Text exportiert.");
+  } finally {
+    loading.classList.add("hidden");
+  }
+});
+
+/* ---------- PWA: Installation & Offline ---------- */
+
+if ("serviceWorker" in navigator && /^https?:$/.test(location.protocol)) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  });
+}
+
+let installPromptEvent = null;
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  installPromptEvent = e;
+  $("btnInstall").classList.remove("hidden");
+});
+window.addEventListener("appinstalled", () => {
+  installPromptEvent = null;
+  $("btnInstall").classList.add("hidden");
+  toastInfo("Blattgold wurde als App installiert.");
+});
+$("btnInstall").addEventListener("click", async () => {
+  if (!installPromptEvent) return;
+  installPromptEvent.prompt();
+  try {
+    const choice = await installPromptEvent.userChoice;
+    if (choice && choice.outcome === "accepted") toastInfo("Blattgold wird installiert …");
+  } catch { /* Nutzer geschlossen */ }
+  installPromptEvent = null;
+  $("btnInstall").classList.add("hidden");
 });

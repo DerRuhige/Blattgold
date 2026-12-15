@@ -24,6 +24,10 @@ A privacy-friendly PDF editor in the style of Adobe Acrobat – Made in Europe w
 - **Full-text search** – with match navigation (`Ctrl + F`) and "redact all matches"
 - **Document tools** ("More" menu) – optimize (file size), headers/footers, page numbers & Bates numbering, watermarks, view/edit/remove metadata, bookmarks (outline)
 - **OCR (text recognition)** – scanned PDFs become readable via Tesseract.js, entirely in your browser: invisible text layer → searchable, copyable, redactable (German + English)
+- **Measure** (key `M`) – drag a distance, the length is shown live in cm and drawn into the PDF as a line with a label
+- **Attachments** – view, download, or remove files embedded in the PDF, or attach new ones
+- **Text export** – save the full document text as `.txt` (including the OCR layer)
+- **Installable app (PWA)** – install Blattgold as its own app window; works offline
 - **Stamps** – APPROVED-style presets or custom text, placed by clicking, freely movable afterwards like any text
 - **Autosave & recents** – unsaved changes are backed up locally (IndexedDB) every 4 seconds and can be restored from the start page
 - **Undo/redo** – across all editing steps, including page operations (`Ctrl + Z` / `Ctrl + Y`)
@@ -40,6 +44,10 @@ A privacy-friendly PDF editor in the style of Adobe Acrobat – Made in Europe w
 - **Stamp tool**: presets (CHECKED / DRAFT / RECEIVED / DUPLICATE equivalents) or custom text, with color, size, and angle (diagonal/horizontal) – configure in the dialog, place with a click, then move or delete like any text annotation
 - **Bates numbering**: new `{bates}` placeholder for headers/footers, with prefix and start value (e.g. `E2E-` + start 7 → `E2E-000007`, incrementing per page)
 - **Optimize now handles all image formats**: PNG/Flate-compressed images are decoded too (including PNG predictors) and recompressed as JPEG when that is smaller
+- **Installable app (PWA)**: web app manifest, app icons, and service worker – install Blattgold via the "App" button (or the browser's install icon) as a standalone app that also works offline. PDFs are still never stored
+- **Measure tool** (key `M`): drag a distance — the length is shown live in cm while dragging and written into the PDF as a line with endpoints and a cm label (moves with the annotation like any other)
+- **Attachments**: in the "More" menu, view and download embedded attachments, remove them, or attach your own files (per ISO 32000 embedded file streams)
+- **Text export**: download the complete document text (all pages) as `.txt` — also handy for freshly OCR-recognized scans
 
 **1.5**
 - **Document tools menu** ("More" in the top bar) with five new tools:
@@ -102,6 +110,10 @@ python3 -m http.server 8080
 # → http://localhost:8080
 ```
 
+### Install as an app
+
+Blattgold is a PWA: in Chrome/Edge, click the **App** button in the top right (or the install icon in the address bar) — Blattgold then opens in its own window without browser UI and also works offline. Installing is optional; everything works as usual in the browser tab.
+
 ### Tests (E2E)
 
 The E2E suite drives the app in headless Chromium and checks, among other things, redaction, forms, password protection, multi-select, page undo, and lazy rendering. It also runs on every push via GitHub Actions (`.github/workflows/ci.yml`).
@@ -124,8 +136,11 @@ blattgold/
 │   └── app.js            All logic: rendering, tools, saving
 ├── tests/
 │   └── e2e.mjs           E2E suite (Playwright, generates its own test PDFs)
+├── manifest.webmanifest  PWA manifest (app installation)
+├── sw.js                Service worker (offline support)
 ├── assets/
-│   └── readme-banner.png
+│   ├── readme-banner.png
+│   └── icon-192/512.png  App icons
 ├── .github/
 │   └── workflows/ci.yml  GitHub Actions: E2E tests on every push
 ├── netlify.toml          Hosting configuration
@@ -138,7 +153,7 @@ blattgold/
 
 | Shortcut | Function |
 |---|---|
-| `1`–`9`, `0`, `U`, `R` | Select tool |
+| `1`–`9`, `0`, `U`, `R`, `M` | Select tool |
 | `Esc` | Select tool / close modal |
 | `Ctrl/Cmd + S` | Save |
 | `Ctrl/Cmd + O` | Open |
