@@ -1035,3 +1035,19 @@ select, #sizePicker, #aiKeyInput, #aiInput, .export-row input, .protect-fields i
 .recents .r-open:hover { background: #EFF6FF; }
 .recents .r-del { border: none; background: transparent; color: var(--text-dim, #6B7280); cursor: pointer; padding: 4px 6px; border-radius: 6px; }
 .recents .r-del:hover { background: var(--border, #E2E5EA); color: var(--danger, #DC2626); }
+
+/* ---------- Runde 2: Stempel, OCR, Bates ---------- */
+.ocr-progress {
+  height: 6px;
+  border-radius: 4px;
+  background: var(--border, #E2E5EA);
+  overflow: hidden;
+}
+.ocr-progress #ocrBar {
+  height: 100%;
+  width: 0%;
+  background: var(--accent, #2563EB);
+  border-radius: 4px;
+  transition: width 0.25s ease;
+}
+#ocrStatus { min-height: 18px; }

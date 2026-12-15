@@ -22,7 +22,9 @@ Ein datenschutzfreundlicher PDF-Editor im Stil von Adobe Acrobat – Made in Eur
 - **Seitenoperationen** – drehen, löschen, verschieben, duplizieren, per Drag & Drop sortieren, Leerseite einfügen, Seitenbereich als neue PDF exportieren
 - **Dokumente** – mehrere PDFs zusammenführen, neues leeres Dokument anlegen, mehrere Dokumente als Tabs gleichzeitig offen
 - **Volltextsuche** – mit Treffernavigation (`Strg + F`) und „Alle Treffer schwärzen“
-- **Dokument-Werkzeuge** („Mehr“-Menür) – Optimieren (Dateigröße), Kopf-/Fußzeilen & Seitenzahlen, Wasserzeichen, Metadaten ansehen/bearbeiten/entfernen, Lesezeichen (Outline)
+- **Dokument-Werkzeuge** („Mehr“-Menür) – Optimieren (Dateigröße), Kopf-/Fußzeilen, Seitenzahlen & Bates-Nummerierung, Wasserzeichen, Metadaten ansehen/bearbeiten/entfernen, Lesezeichen (Outline)
+- **OCR / Texterkennung** – Scans werden per Tesseract.js direkt im Browser lesbar gemacht: unsichtbare Textebene → durchsuchbar, kopierbar, schwärzbar (Deutsch + Englisch)
+- **Stempel** – GEPRÜFT, ENTWURF, EINGANG, DUPLIKAT oder eigener Text, klickbar platzieren, danach wie Text frei verschiebbar
 - **Autosave & Zuletzt verwendet** – ungespeicherte Änderungen werden alle 4 Sekunden lokal (IndexedDB) gesichert und lassen sich über die Startseite wiederherstellen
 - **Undo/Redo** – über alle Bearbeitungsschritte, inklusive Seitenoperationen (`Strg + Z` / `Strg + Y`)
 - **Große Dokumente** – Seiten und Thumbnails werden erst beim Scrollen gerendert (Lazy Loading)
@@ -32,6 +34,12 @@ Ein datenschutzfreundlicher PDF-Editor im Stil von Adobe Acrobat – Made in Eur
 ---
 
 ## Changelog
+
+**1.6**
+- **OCR (Texterkennung) für Scans**: „Text erkennen (OCR)“ im Dokument-Menü rendert die Seiten und läuft lokal per Tesseract.js im Browser – der erkannte Text wird als unsichtbare Ebene in die PDF geschrieben, danach sind Scans durchsuchbar, kopierbar und schwärzbar. Sprachen: Deutsch + Englisch (Sprachdaten werden einmalig vom CDN geladen), Seitenbereich wählbar, Fortschrittsbalken, Abbrechen jederzeit möglich
+- **Stempel-Tool**: GEPRÜFT / ENTWURF / EINGANG / DUPLIKAT oder eigener Text, mit Farbe, Größe und Winkel (diagonal/horizontal) – im Modal konfigurieren, per Klick auf der Seite platzieren, danach wie ein Text-Annotation verschiebbar und löschbar
+- **Bates-Nummerierung**: neuer Platzhalter `{bates}` in Kopf-/Fußzeilen, mit Präfix und Startwert (z. B. `E2E-` + Start 7 → `E2E-000007`, seitenweise aufsteigend)
+- **Optimieren unterstützt jetzt alle Bildformate**: auch PNG/Flate-komprimierte Bilder werden dekodiert (inkl. PNG-Predictor) und als JPEG neu komprimiert, wenn das kleiner ist
 
 **1.5**
 - **Dokument-Werkzeuge-Menür** („Mehr“ in der Topbar) mit fünf neuen Werkzeugen:
@@ -149,6 +157,7 @@ blattgold/
 - [pdf.js](https://github.com/mozilla/pdf.js) – Rendering im Viewer
 - [pdf-lib](https://github.com/Hopding/pdf-lib) – Bearbeitung & Speichern (Text, Formen, Bilder, Seiten, Schwärzen)
 - [@cantoo/pdf-lib](https://github.com/cantoo-scribe/pdf-lib) – nur für den Passwortschutz-Export (lazy nachgeladen)
+- [Tesseract.js](https://github.com/naptha/tesseract.js) – OCR für Scans, läuft komplett lokal im Browser (lazy nachgeladen)
 - Vanilla JavaScript – kein Framework, keine Build-Pipeline
 - Bibliotheken werden per CDN geladen
 
@@ -181,6 +190,7 @@ blattgold/
 - Bei Seitenoperationen (Seiten löschen/drehen/usw.) wird das Dokument intern neu zusammengebaut – Formularwerte vorher speichern.
 - Annotationen auf gedrehten Seiten (90°/270°) werden beim Speichern ggf. versetzt platziert.
 - Bei sehr großen PDFs (> 100 MB) kann der Browser-Speicher zum Limit werden.
+- OCR erkennt nur Seiten ohne Drehung (90°/270° gedrehte Seiten werden übersprungen); die Erkennungsqualität hängt von der Scanqualität ab. Der OCR-Text liegt unsichtbar (Ûerdeckungsfrei) über dem Scan.
 
 ---
 

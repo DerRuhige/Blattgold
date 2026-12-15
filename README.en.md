@@ -22,7 +22,9 @@ A privacy-friendly PDF editor in the style of Adobe Acrobat – Made in Europe w
 - **Page operations** – rotate, delete, move, duplicate, drag & drop reordering, insert blank page, export a page range as a new PDF
 - **Documents** – merge multiple PDFs, create a new blank document, keep several documents open as tabs
 - **Full-text search** – with match navigation (`Ctrl + F`) and "redact all matches"
-- **Document tools** ("More" menu) – optimize (file size), headers/footers & page numbers, watermarks, view/edit/remove metadata, bookmarks (outline)
+- **Document tools** ("More" menu) – optimize (file size), headers/footers, page numbers & Bates numbering, watermarks, view/edit/remove metadata, bookmarks (outline)
+- **OCR (text recognition)** – scanned PDFs become readable via Tesseract.js, entirely in your browser: invisible text layer → searchable, copyable, redactable (German + English)
+- **Stamps** – APPROVED-style presets or custom text, placed by clicking, freely movable afterwards like any text
 - **Autosave & recents** – unsaved changes are backed up locally (IndexedDB) every 4 seconds and can be restored from the start page
 - **Undo/redo** – across all editing steps, including page operations (`Ctrl + Z` / `Ctrl + Y`)
 - **Large documents** – pages and thumbnails are rendered only while scrolling (lazy loading)
@@ -32,6 +34,12 @@ A privacy-friendly PDF editor in the style of Adobe Acrobat – Made in Europe w
 ---
 
 ## Changelog
+
+**1.6**
+- **OCR (text recognition) for scans**: "Recognize text (OCR)" in the document menu renders the pages and runs locally via Tesseract.js in your browser – the recognized text is written into the PDF as an invisible layer, making scans searchable, copyable, and redactable. Languages: German + English (language data is fetched once from the CDN), selectable page range, progress bar, can be cancelled at any time
+- **Stamp tool**: presets (CHECKED / DRAFT / RECEIVED / DUPLICATE equivalents) or custom text, with color, size, and angle (diagonal/horizontal) – configure in the dialog, place with a click, then move or delete like any text annotation
+- **Bates numbering**: new `{bates}` placeholder for headers/footers, with prefix and start value (e.g. `E2E-` + start 7 → `E2E-000007`, incrementing per page)
+- **Optimize now handles all image formats**: PNG/Flate-compressed images are decoded too (including PNG predictors) and recompressed as JPEG when that is smaller
 
 **1.5**
 - **Document tools menu** ("More" in the top bar) with five new tools:
@@ -149,6 +157,7 @@ blattgold/
 - [pdf.js](https://github.com/mozilla/pdf.js) – rendering in the viewer
 - [pdf-lib](https://github.com/Hopding/pdf-lib) – editing & saving (text, shapes, images, pages, redaction)
 - [@cantoo/pdf-lib](https://github.com/cantoo-scribe/pdf-lib) – only for the password-protected export (loaded lazily)
+- [Tesseract.js](https://github.com/naptha/tesseract.js) – OCR for scans, runs entirely locally in the browser (loaded lazily)
 - Vanilla JavaScript – no framework, no build pipeline
 - Libraries are loaded via CDN
 
@@ -181,6 +190,7 @@ blattgold/
 - With page operations (delete/rotate pages etc.) the document is rebuilt internally – save form values first.
 - Annotations on rotated pages (90°/270°) may be placed with an offset when saving.
 - With very large PDFs (> 100 MB), browser memory may become the limiting factor.
+- OCR only recognizes pages without rotation (90°/270° rotated pages are skipped); recognition quality depends on scan quality. The OCR text sits invisibly on top of the scan.
 
 ---
 

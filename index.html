@@ -11,7 +11,7 @@
   <meta property="og:description" content="PDFs bearbeiten, schwärzen, ausfüllen und unterschreiben – komplett lokal im Browser, ohne Upload." />
   <meta property="og:type" content="website" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%232563EB'/%3E%3Cpath d='M10 8h9l4 4v12H10z' fill='%23fff'/%3E%3Cpath d='M13 15h7M13 18h7M13 21h5' stroke='%232563EB' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="css/style.css?v=15" />
+  <link rel="stylesheet" href="css/style.css?v=16" />
 </head>
 <body class="no-doc">
 
@@ -70,6 +70,8 @@
         <button role="menuitem" id="menuWatermark" class="needs-doc">Wasserzeichen …</button>
         <button role="menuitem" id="menuMetadata" class="needs-doc">Metadaten …</button>
         <button role="menuitem" id="menuOutline" class="needs-doc">Lesezeichen …</button>
+        <button role="menuitem" id="menuStempel" class="needs-doc">Stempel …</button>
+        <button role="menuitem" id="menuOcr" class="needs-doc">Text erkennen (OCR) …</button>
       </div>
       <button id="btnSave" class="btn btn-primary needs-doc" title="Speichern (Strg+S)">
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.5v9"/><path d="m6.5 9 3.5 3.5L13.5 9"/><path d="M4 13.5v3h12v-3"/></svg>
@@ -146,6 +148,16 @@
           <h4>Suchen</h4>
           <ul>
             <li>Strg + F: Dokument durchsuchen — Enter springt zum nächsten Treffer</li>
+            <li>„Alle Treffer schwärzen“: markiert jeden Treffer als echtes Schwärzen</li>
+          </ul>
+          <h4>Stempel</h4>
+          <ul>
+            <li>„Mehr“ → Stempel: Vorlage wählen (GEPRÜFT, ENTWURF … oder eigener Text), dann auf die Seite klicken</li>
+          </ul>
+          <h4>OCR — Text erkennen</h4>
+          <ul>
+            <li>„Mehr“ → Text erkennen (OCR): macht Scans durchsuchbar und kopierbar, komplett lokal im Browser</li>
+            <li>Funktioniert auf Seiten ohne Drehung; danach funktionieren Suche, Text-Ersetzung und Schwärzen auch auf Scans</li>
           </ul>
           <h4>Seiten</h4>
           <ul>
@@ -364,6 +376,67 @@
     </div>
   </div>
 
+  <div id="stampModal" class="modal hidden">
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="stampTitle">
+      <h3 id="stampTitle">Stempel platzieren</h3>
+      <p class="modal-hint">Stempel auswählen — danach auf die Seite klicken. Position, Größe und Drehung lassen sich später wie bei Text anpassen.</p>
+      <div class="protect-fields">
+        <label>Vorlage
+          <select id="stampPreset">
+            <option value="GEPRÜFT">GEPRÜFT</option>
+            <option value="ENTWURF">ENTWURF</option>
+            <option value="EINGANG">EINGANG</option>
+            <option value="DUPLIKAT">DUPLIKAT</option>
+            <option value="">Eigener Text …</option>
+          </select>
+        </label>
+        <label>Text <input type="text" id="stampText" value="GEPRÜFT" /></label>
+        <div class="hf-row">
+          <label>Farbe <input type="color" id="stampColor" value="#DC2626" style="width:40px" /></label>
+          <label>Größe <input type="number" id="stampSize" min="20" max="90" value="44" style="width:64px" /></label>
+          <label>Winkel
+            <select id="stampAngle">
+              <option value="-20">Diagonal</option>
+              <option value="0">Horizontal</option>
+            </select>
+          </label>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn" id="btnStampCancel">Abbrechen</button>
+        <button class="btn btn-primary" id="btnStampPlace">Platzieren</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="ocrModal" class="modal hidden">
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="ocrTitle">
+      <h3 id="ocrTitle">Text erkennen (OCR)</h3>
+      <p class="modal-hint">Erkennt Text auf gescannten Seiten und legt eine unsichtbare Textebene darüber — danach sind Scans durchsuchbar, kopierbar und schwärzbar. Läuft komplett lokal im Browser.</p>
+      <div class="protect-fields">
+        <label>Sprache
+          <select id="ocrLangs">
+            <option value="deu+eng">Deutsch + Englisch</option>
+            <option value="deu">Deutsch</option>
+            <option value="eng">Englisch</option>
+          </select>
+        </label>
+        <label>Bereich
+          <select id="ocrRange">
+            <option value="all">alle Seiten</option>
+            <option value="current">nur aktuelle Seite</option>
+          </select>
+        </label>
+        <div id="ocrStatus" class="modal-hint"></div>
+        <div class="ocr-progress"><div id="ocrBar"></div></div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn" id="btnOcrCancel">Abbrechen</button>
+        <button class="btn btn-primary" id="btnOcrOk">Text erkennen</button>
+      </div>
+    </div>
+  </div>
+
   <div id="optimizeModal" class="modal hidden">
     <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="optimizeTitle">
       <h3 id="optimizeTitle">PDF optimieren</h3>
@@ -417,6 +490,11 @@
               <option value="even">gerade Seiten</option>
             </select>
           </label>
+        </div>
+        <div class="hf-row">
+          <label class="opt-check"><input type="checkbox" id="hfBates" /> Bates-Nummerierung <code>{bates}</code></label>
+          <label>Präfix <input type="text" id="hfBatesPrefix" placeholder="ACME-" style="width:80px" /></label>
+          <label>Start <input type="number" id="hfBatesStart" value="1" min="0" style="width:64px" /></label>
         </div>
       </div>
       <div class="modal-actions">
@@ -490,6 +568,6 @@
 
   <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
-  <script src="js/app.js?v=15"></script>
+  <script src="js/app.js?v=16"></script>
 </body>
 </html>

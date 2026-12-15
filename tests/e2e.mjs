@@ -429,6 +429,10 @@ function inflateAllStreams(buf) {
   };
   await openDocMenu("menuHeaderFooter");
   await page.fill("#hfFootM", "Seite {seite} von {seiten}");
+  await page.check("#hfBates");
+  await page.fill("#hfBatesPrefix", "E2E-");
+  await page.fill("#hfBatesStart", "7");
+  await page.fill("#hfFootR", "{bates}");
   await page.click("#btnHfOk");
   await page.waitForTimeout(3000);
   await openDocMenu("menuWatermark");
@@ -469,13 +473,16 @@ function inflateAllStreams(buf) {
     hfTxt.includes("Seite 1 von 3") && hfTxt.includes("Seite 3 von 3"),
     JSON.stringify(hfTxt.slice(0, 120)));
   check("Wasserzeichen: Text extractierbar", hfTxt.includes("VERTRAULICH"));
+  check("Bates-Nummerierung: {bates} mit Praefix inkrementell",
+    hfTxt.includes("E2E-000007") && hfTxt.includes("E2E-000008") && hfTxt.includes("E2E-000009"),
+    hfTxt.slice(0, 160));
   check("Metadaten: Titel gesetzt", metaTitle === "E2E Titel", String(metaTitle));
   check("Lesezeichen: Titel + Zielseiten in der Datei",
     bmList === 2 && JSON.stringify(bm.titles) === JSON.stringify(["Intro", "Seite 3"]) &&
       JSON.stringify(bm.pages) === JSON.stringify([0, 2]),
     `liste=${bmList}, outline=${JSON.stringify(bm)}`);
 
-  /* 13) Optimieren: JPEG-Bilder neu komprimieren */
+  /* 13) Optimieren: JPEG- und PNG-Bilder neu komprimieren */
   const imgB64 = await page.evaluate(async () => {
     const canvas = document.createElement("canvas");
     canvas.width = 1200; canvas.height = 800;
@@ -487,12 +494,17 @@ function inflateAllStreams(buf) {
     }
     const blob = await new Promise((r) => canvas.toBlob(r, "image/jpeg", 0.95));
     const bytes = new Uint8Array(await blob.arrayBuffer());
+    const pngBlob = await new Promise((r) => canvas.toBlob(r, "image/png"));
+    const pngBytes = new Uint8Array(await pngBlob.arrayBuffer());
     const pdf = await PDFLib.PDFDocument.create();
     for (let i = 0; i < 3; i++) {
       const img = await pdf.embedJpg(bytes);
       const p = pdf.addPage([595, 842]);
       p.drawImage(img, { x: 47, y: 100, width: 500, height: 640 });
     }
+    const pngImg = await pdf.embedPng(pngBytes);
+    const pngPage = pdf.addPage([595, 842]);
+    pngPage.drawImage(pngImg, { x: 47, y: 100, width: 500, height: 640 });
     const out = await pdf.save();
     let s = "";
     for (let i = 0; i < out.length; i += 8000) s += String.fromCharCode.apply(null, out.subarray(i, i + 8000));
@@ -512,8 +524,8 @@ function inflateAllStreams(buf) {
   const sizeAfter = await page.evaluate(() => state.bytes.length);
   const optResult = await page.evaluate(() => document.getElementById("optResult").textContent);
   await page.click("#btnOptimizeOk"); /* Jetzt "Fertig": schließt */
-  check("Optimieren: Datei kleiner, Seitenzahl unveraendert",
-    sizeAfter < sizeBefore && (await page.evaluate(() => state.pdfDoc.numPages)) === 3,
+  check("Optimieren: JPEG + PNG kleiner, Seitenzahl unveraendert",
+    sizeAfter < sizeBefore && (await page.evaluate(() => state.pdfDoc.numPages)) === 4,
     `${sizeBefore} → ${sizeAfter} (${optResult})`);
 
   /* 14) Volltextsuche → alle Treffer schwaerzen */
@@ -577,6 +589,64 @@ function inflateAllStreams(buf) {
   check("Autosave + Zuletzt verwendet: Wiederherstellung",
     idbCount > 0 && recents.items > 0 && restored.pages > 0 && restored.tabs > 0,
     `idb=${idbCount}, recents=${JSON.stringify(recents)}, restore=${JSON.stringify(restored)}`);
+
+  /* 17) Stempel: Vorlage waehlen, platzieren, in Datei pruefen */
+  await page.setInputFiles("#fileInput", join(tmp, "stress.pdf"));
+  await page.waitForTimeout(2500);
+  await openDocMenu("menuStempel");
+  await page.selectOption("#stampPreset", "GEPR\u00dcFT");
+  await page.waitForTimeout(200);
+  await page.click("#btnStampPlace");
+  await page.waitForTimeout(300);
+  const stampBox = await page.locator('.page-wrap[data-page-index="0"]').boundingBox();
+  await page.mouse.click(stampBox.x + stampBox.width / 2, stampBox.y + stampBox.height / 2);
+  await page.waitForTimeout(300);
+  const stampAnn = await page.evaluate(() =>
+    state.pageAnnotations[0].some((a) => a.type === "text" && a.text === "GEPR\u00dcFT"));
+  const stampFile = join(tmp, "stamped.pdf");
+  await writeFile(stampFile, Buffer.from(await saveB64(), "base64"));
+  const stampTxt = await extractText(stampFile);
+  check("Stempel: platziert und in Datei extractierbar",
+    stampAnn && stampTxt.includes("GEPR\u00dcFT"),
+    `ann=${stampAnn}, txt=${stampTxt.includes("GEPR\u00dcFT")}`);
+
+  /* 18) OCR: Textebene fuer Scans (Tesseract.js, lokal im Browser) */
+  const scanB64 = await page.evaluate(async () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 800; canvas.height = 500;
+    const c = canvas.getContext("2d");
+    c.fillStyle = "#fff"; c.fillRect(0, 0, 800, 500);
+    c.fillStyle = "#000";
+    c.font = "bold 72px sans-serif";
+    c.fillText("RECHNUNG 2024", 60, 220);
+    c.fillText("ACME GMBH", 60, 330);
+    const blob = await new Promise((r) => canvas.toBlob(r, "image/jpeg", 0.95));
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const pdf = await PDFLib.PDFDocument.create();
+    const img = await pdf.embedJpg(bytes);
+    const p = pdf.addPage([595, 842]);
+    p.drawImage(img, { x: 47, y: 265, width: 500, height: 312 });
+    const out = await pdf.save();
+    let s = "";
+    for (let i = 0; i < out.length; i += 8000) s += String.fromCharCode.apply(null, out.subarray(i, i + 8000));
+    return btoa(s);
+  });
+  const scanFile = join(tmp, "scan.pdf");
+  await writeFile(scanFile, Buffer.from(scanB64, "base64"));
+  await page.setInputFiles("#fileInput", scanFile);
+  await page.waitForFunction(() => state.fileName === "scan.pdf" && state.rendering === false, null, { timeout: 60000 });
+  await openDocMenu("menuOcr");
+  await page.selectOption("#ocrLangs", "eng");
+  await page.selectOption("#ocrRange", "all");
+  await page.click("#btnOcrOk");
+  await page.waitForSelector("#ocrModal", { state: "hidden", timeout: 240000 });
+  await page.waitForTimeout(1500);
+  const ocrFile = join(tmp, "ocr_out.pdf");
+  await writeFile(ocrFile, Buffer.from(await saveB64(), "base64"));
+  const ocrTxt = await extractText(ocrFile);
+  check("OCR: erkannter Text liegt als durchsuchbare Ebene vor",
+    /RECHNUNG/.test(ocrTxt) && /2024/.test(ocrTxt),
+    JSON.stringify(ocrTxt.slice(0, 160)));
 
   check("Keine JS-Fehler", jsErrors === 0, `Fehler=${jsErrors}`);
 

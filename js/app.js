@@ -23,6 +23,7 @@ const state = {
   currentPage: 0,
   signatureDataUrl: null,
   pendingImage: null,     // DataURL, die beim nächsten Klick platziert wird
+  pendingStamp: null,     // Stempel-Konfiguration, die beim nächsten Klick platziert wird
   extractedText: null,
   extractionPromise: null,
   rendering: false,
@@ -862,6 +863,10 @@ function attachOverlayHandlers(overlay, pageIndex, page, viewport, scale) {
     overlay.setPointerCapture(e.pointerId);
     const p = overlayPos(overlay, e);
 
+    if (state.pendingStamp && state.tool === "select") {
+      placeStamp(overlay, p, pageIndex, viewport);
+      return;
+    }
     if (state.tool === "text") {
       openTextAt(overlay, p, pageIndex, viewport, scale);
       return;
@@ -1432,6 +1437,32 @@ function placeImage(overlay, p, pageIndex, viewport) {
     pushHistory();
   };
   img.src = state.pendingImage;
+}
+
+function placeStamp(overlay, p, pageIndex, viewport) {
+  const st = state.pendingStamp;
+  state.pendingStamp = null;
+  if (!st) return;
+  const [px, py] = viewport.convertToPdfPoint(p.x, p.y);
+  if (!state.pageAnnotations[pageIndex]) state.pageAnnotations[pageIndex] = [];
+  state.pageAnnotations[pageIndex].push({
+    type: "text",
+    text: st.text,
+    x: px,
+    y: py,
+    size: st.size,
+    color: st.color,
+    family: "sans",
+    bold: true,
+    angle: st.angle ? (st.angle * Math.PI) / 180 : 0,
+  });
+  setSelection([{ page: pageIndex, idx: state.pageAnnotations[pageIndex].length - 1 }]);
+  drawAnnotations(pageIndex, overlay, viewport);
+  updateThumbBadge(pageIndex);
+  state.dirty = true;
+  pushHistory();
+  updateChrome();
+  toastInfo("Stempel platziert.");
 }
 
 function fileToDataUrl(file) {
@@ -2463,11 +2494,12 @@ document.addEventListener("keydown", (e) => {
     if (!$("protectModal").classList.contains("hidden")) {
       $("protectModal").classList.add("hidden");
     }
-    ["optimizeModal", "hfModal", "watermarkModal", "metaModal"].forEach((id) => $(id).classList.add("hidden"));
+    ["optimizeModal", "hfModal", "watermarkModal", "metaModal", "stampModal", "ocrModal"].forEach((id) => $(id).classList.add("hidden"));
     closeDocMenu();
     $("exportModal").classList.add("hidden");
     setSidebarOpen(false);
     state.pendingImage = null;
+    state.pendingStamp = null;
     setTool("select");
   }
   if ((e.key === "Delete" || e.key === "Backspace") && state.sel.length) {
@@ -3072,12 +3104,13 @@ $("btnBookmarkAdd").addEventListener("click", () => {
 
 /* ---------- Kopf-/Fusszeile & Seitenzahlen ---------- */
 
-function expandPlaceholders(tpl, n, total, name) {
+function expandPlaceholders(tpl, n, total, name, bates) {
   return String(tpl || "")
     .replaceAll("{seite}", String(n))
     .replaceAll("{seiten}", String(total))
     .replaceAll("{datum}", new Date().toLocaleDateString("de-DE"))
-    .replaceAll("{dateiname}", name);
+    .replaceAll("{dateiname}", name)
+    .replaceAll("{bates}", bates || "");
 }
 
 async function applyHeaderFooter(cfg) {
@@ -3088,13 +3121,17 @@ async function applyHeaderFooter(cfg) {
   const color = hexToRgb(cfg.color || "#6B7280");
   const total = pages.length;
   const name = (state.fileName || "Dokument.pdf").replace(/\.pdf$/i, "");
+  const batesCfg = cfg.bates || null;
   pages.forEach((page, i) => {
     const n = i + 1;
     if (cfg.range === "odd" && n % 2 === 0) return;
     if (cfg.range === "even" && n % 2 === 1) return;
     const { width, height } = page.getSize();
+    const bates = batesCfg
+      ? (batesCfg.prefix || "") + String(batesCfg.start + n - 1).padStart(6, "0")
+      : "";
     const draw = (tpl, mode, y) => {
-      const text = expandPlaceholders(tpl, n, total, name);
+      const text = expandPlaceholders(tpl, n, total, name, bates);
       if (!text) return;
       const w = font.widthOfTextAtSize(text, size);
       let x = 28;
@@ -3181,10 +3218,41 @@ async function applyMetadata(remove) {
 
 /* ---------- Optimieren (Dateigroesse) ---------- */
 
+/* PNG-Predictors (Filter-Typen 0-4) aus einem dekomprimierten Bildstrom rueckrechnen */
+function undoPngPredictor(data, width, height, colors) {
+  const bpp = colors;
+  const stride = width * colors + 1;
+  if (data.length < stride * height) throw new Error("Bild-Daten unvollständig");
+  const out = new Uint8Array(width * colors * height);
+  const prev = new Uint8Array(width * colors);
+  for (let y = 0; y < height; y++) {
+    const ft = data[y * stride];
+    const rowStart = y * stride + 1;
+    const cur = out.subarray(y * width * colors, (y + 1) * width * colors);
+    for (let x = 0; x < width * colors; x++) {
+      const a = x >= bpp ? cur[x - bpp] : 0;
+      const b = prev[x];
+      const c = x >= bpp ? prev[x - bpp] : 0;
+      let v = data[rowStart + x];
+      if (ft === 1) v += a;
+      else if (ft === 2) v += b;
+      else if (ft === 3) v += (a + b) >> 1;
+      else if (ft === 4) {
+        const pp = a + b - c;
+        const pa = Math.abs(pp - a), pb = Math.abs(pp - b), pc = Math.abs(pp - c);
+        v += (pa <= pb && pa <= pc) ? a : (pb <= pc ? b : c);
+      }
+      cur[x] = v & 0xff;
+    }
+    prev.set(cur);
+  }
+  return out;
+}
+
 async function optimizePdf(cfg) {
   const pdf = await PDFDocument.load(state.bytes, { ignoreEncryption: true });
   const context = pdf.context;
-  const { PDFName, PDFRawStream } = PDFLibCore;
+  const { PDFName, PDFRawStream, PDFDict } = PDFLibCore;
   const before = state.bytes.length;
   let replaced = 0;
   const maxDim = Number(cfg.maxDim) || 0;
@@ -3194,8 +3262,13 @@ async function optimizePdf(cfg) {
     const subtype = dict.get(PDFName.of("Subtype"));
     if (!subtype || subtype.toString() !== "/Image") continue;
     const filter = dict.get(PDFName.of("Filter"));
-    if (!filter || !filter.toString().includes("DCTDecode")) continue;
+    const filterStr = filter ? filter.toString() : "";
+    const isJpeg = filterStr.includes("DCTDecode");
+    const isFlate = !isJpeg && (filterStr === "" || filterStr === "/FlateDecode");
+    if (!isJpeg && !isFlate) continue;
     if (dict.get(PDFName.of("SMask"))) continue; /* Transparenz nicht antasten */
+    const mask = dict.get(PDFName.of("ImageMask"));
+    if (mask && mask.toString() === "true") continue;
     const cs = dict.get(PDFName.of("ColorSpace"));
     const csStr = cs ? cs.toString() : "";
     if (csStr !== "/DeviceRGB" && csStr !== "/DeviceGray") continue;
@@ -3204,8 +3277,49 @@ async function optimizePdf(cfg) {
     if (!wN || !hN) continue;
     const width = wN.asNumber();
     const height = hN.asNumber();
+    if (isFlate) {
+      const bpcN = dict.get(PDFName.of("BitsPerComponent"));
+      if (bpcN && bpcN.asNumber() !== 8) continue;
+      if (dict.get(PDFName.of("Decode"))) continue; /* nicht-standard Dekodierung */
+    }
     try {
-      const bmp = await createImageBitmap(new Blob([obj.contents], { type: "image/jpeg" }));
+      let bmp;
+      if (isJpeg) {
+        bmp = await createImageBitmap(new Blob([obj.contents], { type: "image/jpeg" }));
+      } else {
+        /* Flate/PNG: rohe Pixel dekodieren (inkl. Predictor) und auf Canvas bringen */
+        let raw = await inflateData(obj.contents);
+        const colors = csStr === "/DeviceGray" ? 1 : 3;
+        let parms = dict.get(PDFName.of("DecodeParms"));
+        if (parms && !(parms instanceof PDFDict)) parms = context.lookup(parms);
+        let predictor = 1, parmColors = colors;
+        if (parms) {
+          const p = parms.get(PDFName.of("Predictor"));
+          predictor = p ? p.asNumber() : 1;
+          const cN = parms.get(PDFName.of("Colors"));
+          if (cN) parmColors = cN.asNumber();
+        }
+        if (predictor >= 10) raw = undoPngPredictor(raw, width, height, parmColors);
+        else if (predictor !== 1) continue;
+        if (raw.length < width * parmColors * height) continue;
+        const srcCanvas = document.createElement("canvas");
+        srcCanvas.width = width;
+        srcCanvas.height = height;
+        const sc = srcCanvas.getContext("2d");
+        const imgData = sc.createImageData(width, height);
+        const px = imgData.data;
+        if (parmColors === 3) {
+          for (let q = 0, o = 0; q < width * height * 3; q += 3, o += 4) {
+            px[o] = raw[q]; px[o + 1] = raw[q + 1]; px[o + 2] = raw[q + 2]; px[o + 3] = 255;
+          }
+        } else {
+          for (let q = 0, o = 0; q < width * height; q++, o += 4) {
+            px[o] = px[o + 1] = px[o + 2] = raw[q]; px[o + 3] = 255;
+          }
+        }
+        sc.putImageData(imgData, 0, 0);
+        bmp = srcCanvas;
+      }
       let tw = width, th = height;
       if (maxDim > 0 && Math.max(width, height) > maxDim) {
         const f = maxDim / Math.max(width, height);
@@ -3335,6 +3449,9 @@ $("btnHfOk").addEventListener("click", async () => {
       headL: $("hfHeadL").value, headM: $("hfHeadM").value, headR: $("hfHeadR").value,
       footL: $("hfFootL").value, footM: $("hfFootM").value, footR: $("hfFootR").value,
       size: +$("hfSize").value, color: $("hfColor").value, range: $("hfRange").value,
+      bates: $("hfBates").checked
+        ? { prefix: $("hfBatesPrefix").value.trim(), start: Math.max(0, +$("hfBatesStart").value || 1) }
+        : null,
     });
     closeModal("hfModal");
   } catch (err) {
@@ -3379,12 +3496,162 @@ $("btnMetaRemove").addEventListener("click", async () => {
   finally { btn.disabled = false; }
 });
 
-["optimizeModal", "hfModal", "watermarkModal", "metaModal"].forEach((id) => {
+["optimizeModal", "hfModal", "watermarkModal", "metaModal", "stampModal", "ocrModal"].forEach((id) => {
   const m = $(id);
   m.addEventListener("pointerdown", (e) => {
     if (e.target !== m) return;
     m.classList.add("hidden");
   });
+});
+
+/* ---------- Stempel ---------- */
+
+$("stampPreset").addEventListener("change", (e) => {
+  if (e.target.value) $("stampText").value = e.target.value;
+});
+
+$("btnStampCancel").addEventListener("click", () => closeModal("stampModal"));
+$("btnStampPlace").addEventListener("click", () => {
+  const text = $("stampText").value.trim();
+  if (!text) { toastInfo("Bitte einen Stempel-Text eingeben."); return; }
+  state.pendingStamp = {
+    text,
+    color: $("stampColor").value,
+    size: Math.min(90, Math.max(20, +$("stampSize").value || 44)),
+    angle: +$("stampAngle").value || 0,
+  };
+  closeModal("stampModal");
+  setTool("select");
+  toastInfo("Klicke auf die Seite, um den Stempel zu platzieren (Esc bricht ab).");
+});
+
+$("menuStempel").addEventListener("click", () => {
+  closeDocMenu();
+  if (!state.bytes) return;
+  openModal("stampModal");
+});
+
+/* ---------- OCR — Text auf Scans erkennen (Tesseract, lokal im Browser) ---------- */
+
+const TESSERACT_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
+let ocrAbort = false;
+
+function loadTesseract() {
+  if (window.Tesseract) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = TESSERACT_URL;
+    s.onload = () => (window.Tesseract ? resolve() : reject(new Error("OCR-Bibliothek unvollständig")));
+    s.onerror = () => reject(new Error("OCR-Bibliothek konnte nicht geladen werden (offline?)"));
+    document.head.appendChild(s);
+  });
+}
+
+function ocrProgress(status, frac) {
+  const el = $("ocrStatus");
+  if (el) el.textContent = status;
+  const bar = $("ocrBar");
+  if (bar) bar.style.width = Math.round(Math.min(1, Math.max(0, frac)) * 100) + "%";
+}
+
+async function runOcr(cfg) {
+  if (!state.bytes) return;
+  ocrAbort = false;
+  await loadTesseract();
+  const pagesAll = state.pdfDoc.numPages;
+  const targets = cfg.range === "current"
+    ? [state.currentPage]
+    : Array.from({ length: pagesAll }, (_, i) => i);
+  ocrProgress("OCR-Bibliothek wird gestartet …", 0.02);
+  const worker = await window.Tesseract.createWorker(cfg.langs || "deu+eng", 1, {
+    logger: (m) => {
+      if (m.status === "recognizing text") {
+        ocrProgress("Text wird erkannt …", m.progress || 0);
+      }
+    },
+  });
+  try {
+    const pdf = await PDFDocument.load(state.bytes, { ignoreEncryption: true });
+    const font = await pdf.embedFont(StandardFonts.Helvetica);
+    const pages = pdf.getPages();
+    let linesAdded = 0, pagesDone = 0, pagesSkipped = 0;
+    for (let k = 0; k < targets.length; k++) {
+      if (ocrAbort) break;
+      const i = targets[k];
+      ocrProgress(`Seite ${i + 1} von ${targets[targets.length - 1] + 1} wird gelesen …`, k / Math.max(1, targets.length));
+      const jsPage = await state.pdfDoc.getPage(i + 1);
+      if (jsPage.rotate % 360 !== 0) { pagesSkipped++; continue; }
+      const viewport = jsPage.getViewport({ scale: 2 });
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(viewport.width);
+      canvas.height = Math.round(viewport.height);
+      const c2 = canvas.getContext("2d", { willReadFrequently: true });
+      c2.fillStyle = "#ffffff";
+      c2.fillRect(0, 0, canvas.width, canvas.height);
+      await jsPage.render({ canvasContext: c2, viewport }).promise;
+      const { data } = await worker.recognize(canvas, {}, { text: true, blocks: true });
+      const { width: pw, height: ph } = pages[i].getSize();
+      const walk = (blocks) => {
+        for (const b of blocks || []) {
+          for (const par of b.paragraphs || []) {
+            for (const line of par.lines || []) {
+              const text = (line.words || []).map((w) => w.text).join(" ").trim();
+              if (!text) continue;
+              const bb = (line.words || []).reduce(
+                (acc, w) => !acc ? w.bbox : {
+                  x0: Math.min(acc.x0, w.bbox.x0), y0: Math.min(acc.y0, w.bbox.y0),
+                  x1: Math.max(acc.x1, w.bbox.x1), y1: Math.max(acc.y1, w.bbox.y1),
+                },
+                null
+              );
+              if (!bb) continue;
+              const scale = 2;
+              const x = bb.x0 / scale;
+              const size = Math.max(4, ((bb.y1 - bb.y0) / scale) * 0.85);
+              const y = ph - bb.y1 / scale;
+              pages[i].drawText(escapeWinAnsi(text), {
+                x, y, size, font, color: rgb(0, 0, 0), opacity: 0,
+              });
+              linesAdded++;
+            }
+          }
+        }
+      };
+      walk(data.blocks);
+      pagesDone++;
+    }
+    if (ocrAbort) { ocrProgress("Abgebrochen.", 0); return; }
+    ocrProgress("Speichern …", 0.98);
+    await applyDocBytes(
+      await pdf.save(),
+      `OCR fertig: ${linesAdded} Textzeilen auf ${pagesDone} Seite${pagesDone === 1 ? "" : "n"}${pagesSkipped ? `, ${pagesSkipped} gedrehte Seite(n) übersprungen` : ""}.`
+    );
+  } finally {
+    worker.terminate().catch(() => {});
+    ocrProgress("", 0);
+  }
+}
+
+$("menuOcr").addEventListener("click", () => {
+  closeDocMenu();
+  if (!state.bytes) return;
+  ocrProgress("", 0);
+  openModal("ocrModal");
+});
+$("btnOcrCancel").addEventListener("click", () => { ocrAbort = true; closeModal("ocrModal"); });
+$("btnOcrOk").addEventListener("click", async () => {
+  const btn = $("btnOcrOk");
+  btn.disabled = true;
+  try {
+    await runOcr({ langs: $("ocrLangs").value, range: $("ocrRange").value });
+    closeModal("ocrModal");
+  } catch (err) {
+    console.error(err);
+    ocrProgress("Fehler: " + err.message, 0);
+    alert("OCR fehlgeschlagen: " + err.message);
+  } finally {
+    btn.disabled = false;
+  }
 });
 
 /* ---------- Suche → Schwärzen ---------- */
