@@ -39,6 +39,11 @@ A privacy-friendly PDF editor in the style of Adobe Acrobat – Made in Europe w
 
 ## Changelog
 
+**1.6.1**
+- Bugfix round: images and signatures now land exactly at the click point at any zoom level (previously screen px and PDF units were mixed up)
+- Performance: image annotations are cached instead of re-decoded on every redraw; autosave only writes on real changes; full-text search starts at the current page
+- Cleanup: pending placements (image/stamp) and the active tool are reset when switching documents
+
 **1.6**
 - **OCR (text recognition) for scans**: "Recognize text (OCR)" in the document menu renders the pages and runs locally via Tesseract.js in your browser – the recognized text is written into the PDF as an invisible layer, making scans searchable, copyable, and redactable. Languages: German + English (language data is fetched once from the CDN), selectable page range, progress bar, can be cancelled at any time
 - **Stamp tool**: presets (CHECKED / DRAFT / RECEIVED / DUPLICATE equivalents) or custom text, with color, size, and angle (diagonal/horizontal) – configure in the dialog, place with a click, then move or delete like any text annotation

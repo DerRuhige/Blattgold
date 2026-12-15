@@ -49,6 +49,7 @@ const state = {
     get: () => dirty,
     set: (v) => {
       v = !!v;
+      if (v) state.changeSeq = (state.changeSeq || 0) + 1;
       if (v === dirty) return;
       dirty = v;
       updateChrome();
@@ -224,6 +225,7 @@ async function openFile(file) {
     state.extractionPromise = null;
     state.currentPage = 0;
     state.savedAt = null;
+    setTool("select");
     resetPageUndo();
     await loadDocument();
     state.activeTabId = "t" + tabSeq++;
@@ -250,6 +252,8 @@ async function loadDocument() {
   if (state.pdfDoc) state.pdfDoc.destroy();
   state.pdfDoc = await pdfjsLib.getDocument({ data: state.bytes.slice(0) }).promise;
   state.textItems = {};
+  state.pendingImage = null;  /* ausstehende Platzierungen nicht ueber Dokumentgrenzen tragen */
+  state.pendingStamp = null;
   state.formFields = [];
   try { state.formFields = await parseFormFields(); }
   catch (err) { console.warn("Formularfelder konnten nicht gelesen werden:", err); }
@@ -542,6 +546,23 @@ function getOverlayCtx(overlay) {
   return ctx;
 }
 
+/* Bild-Cache: Data-URLs werden nur einmal dekodiert, nicht bei jedem Neuzeichnen */
+const imgCache = new Map();
+function primeImageCache(dataUrl, img) {
+  if (dataUrl && !imgCache.has(dataUrl)) imgCache.set(dataUrl, img);
+  if (imgCache.size > 24) imgCache.delete(imgCache.keys().next().value);
+}
+function drawCachedImage(ctx, dataUrl, x, y, w, h) {
+  let img = imgCache.get(dataUrl);
+  if (!img) {
+    img = new Image();
+    img.onload = () => { if (state.pdfDoc) redrawAllOverlays(); };
+    img.src = dataUrl;
+    primeImageCache(dataUrl, img);
+  }
+  if (img.complete && img.naturalWidth > 0) ctx.drawImage(img, x, y, w, h);
+}
+
 /* Zeigt bereits vorgenommene Annotationen auf dem Overlay */
 function drawAnnotations(pageIndex, overlay, viewport) {
   const ctx = getOverlayCtx(overlay);
@@ -642,11 +663,7 @@ function drawAnnotations(pageIndex, overlay, viewport) {
       );
     } else if (a.type === "image") {
       const [x, yTop] = viewport.convertToViewportPoint(a.x, a.y + a.h);
-      const img = new Image();
-      img.onload = () => {
-        ctx.drawImage(img, x, yTop, a.w * state.scale, a.h * state.scale);
-      };
-      img.src = a.dataUrl;
+      drawCachedImage(ctx, a.dataUrl, x, yTop, a.w * state.scale, a.h * state.scale);
     }
   }
 
@@ -1441,13 +1458,15 @@ imageInput.addEventListener("change", async () => {
 function placeImage(overlay, p, pageIndex, viewport) {
   const img = new Image();
   img.onload = () => {
+    primeImageCache(state.pendingImage, img);
     const scale = Math.min(1, 200 / img.width);
     const w = img.width * scale;
     const h = img.height * scale;
     const pw = viewport.width / state.scale, ph = viewport.height / state.scale;
-    const raw = viewport.convertToPdfPoint(p.x, p.y + h);
+    /* Klickpunkt zunaechst in PDF-Punkt umrechnen: p.y ist Screen-px, h ist PDF-Einheit */
+    const raw = viewport.convertToPdfPoint(p.x, p.y);
     const px = Math.min(Math.max(raw[0], 0), Math.max(0, pw - w));
-    const py = Math.min(Math.max(raw[1], h / 2), ph);
+    const py = Math.min(Math.max(raw[1] - h, 0), Math.max(0, ph - h));
     state.pageAnnotations[pageIndex].push({
       type: "image",
       x: px, y: py, w, h,
@@ -1605,12 +1624,14 @@ $("btnSigOk").addEventListener("click", () => {
 function placeSignature(overlay, p, pageIndex, viewport) {
   const img = new Image();
   img.onload = () => {
+    primeImageCache(state.signatureDataUrl, img);
     const w = 160;
     const h = w * (img.height / img.width);
     const pw = viewport.width / state.scale, ph = viewport.height / state.scale;
-    const raw = viewport.convertToPdfPoint(p.x, p.y + h);
+    /* Klickpunkt zunaechst in PDF-Punkt umrechnen: p.y ist Screen-px, h ist PDF-Einheit */
+    const raw = viewport.convertToPdfPoint(p.x, p.y);
     const px = Math.min(Math.max(raw[0], 0), Math.max(0, pw - w));
-    const py = Math.min(Math.max(raw[1], h / 2), ph);
+    const py = Math.min(Math.max(raw[1] - h, 0), Math.max(0, ph - h));
     state.pageAnnotations[pageIndex].push({
       type: "image",
       x: px, y: py, w, h,
@@ -2848,7 +2869,11 @@ async function runSearch(q) {
   }
   const needle = q.toLowerCase();
   const matches = [];
-  for (let i = 0; i < state.pdfDoc.numPages; i++) {
+  /* Von der aktuellen Seite aus suchen, damit der erste Treffer nahe der Sicht liegt */
+  const numPages = state.pdfDoc.numPages;
+  const startPage = Math.min(Math.max(0, state.currentPage), Math.max(0, numPages - 1));
+  for (let k = 0; k < numPages; k++) {
+    const i = (startPage + k) % numPages;
     const lines = await getTextItems(i);
     for (const L of lines) {
       const hay = L.text.toLowerCase();
@@ -3815,6 +3840,7 @@ async function restoreTab(tab) {
   state.currentPage = tab.currentPage || 0;
   state.savedAt = tab.savedAt ?? null;
   state.sel = [];
+  setTool("select");
   state.extractedText = null;
   state.extractionPromise = null;
   state.search = null;
@@ -3894,6 +3920,9 @@ function closeAllDocs() {
   state.currentPage = 0;
   state.dirty = false;
   state.savedAt = null;
+  state.pendingImage = null;
+  state.pendingStamp = null;
+  setTool("select");
   viewer.innerHTML = "";
   thumbList.innerHTML = "";
   viewer.classList.add("hidden");
@@ -3989,8 +4018,10 @@ async function pruneRecents() {
   } catch (err) { /* IndexedDB nicht verfügbar */ }
 }
 
+let lastAutosaveSeq = -1;
 async function autosaveNow() {
   if (!state.bytes || !state.dirty || !state.activeTabId) return;
+  if (state.changeSeq === lastAutosaveSeq) return; /* nichts geaendert seit dem letzten Autosave */
   try {
     await idbPut({
       id: state.activeTabId,
@@ -4002,6 +4033,7 @@ async function autosaveNow() {
       updatedAt: Date.now(),
     });
     pruneRecents();
+    lastAutosaveSeq = state.changeSeq;
   } catch (err) { console.warn("Autosave fehlgeschlagen:", err); }
 }
 setInterval(autosaveNow, 4000);

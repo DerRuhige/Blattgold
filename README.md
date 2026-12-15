@@ -39,6 +39,11 @@ Ein datenschutzfreundlicher PDF-Editor im Stil von Adobe Acrobat – Made in Eur
 
 ## Changelog
 
+**1.6.1**
+- Bugfix-Runde: Bilder und Unterschriften sitzen jetzt auch bei Zoomstufen ≠ 100 % exakt am Klickpunkt (vorher vermischten Screen- und PDF-Einheiten die Platzierung)
+- Performance: Bild-Annotationen werden gecacht statt bei jedem Neuzeichnen neu dekodiert; Autosave schreibt nur noch bei echten Änderungen in den Speicher; Volltextsuche startet bei der aktuellen Seite
+- Aufräumen: ausstehende Platzierungen (Bild/Stempel) und aktives Werkzeug werden beim Dokumentwechsel zurückgesetzt
+
 **1.6**
 - **OCR (Texterkennung) für Scans**: „Text erkennen (OCR)“ im Dokument-Menü rendert die Seiten und läuft lokal per Tesseract.js im Browser – der erkannte Text wird als unsichtbare Ebene in die PDF geschrieben, danach sind Scans durchsuchbar, kopierbar und schwärzbar. Sprachen: Deutsch + Englisch (Sprachdaten werden einmalig vom CDN geladen), Seitenbereich wählbar, Fortschrittsbalken, Abbrechen jederzeit möglich
 - **Stempel-Tool**: GEPRÜFT / ENTWURF / EINGANG / DUPLIKAT oder eigener Text, mit Farbe, Größe und Winkel (diagonal/horizontal) – im Modal konfigurieren, per Klick auf der Seite platzieren, danach wie ein Text-Annotation verschiebbar und löschbar
