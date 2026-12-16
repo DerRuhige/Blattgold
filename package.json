@@ -1,12 +1,13 @@
 {
   "name": "blattgold",
-  "version": "1.6.1",
+  "version": "1.7.0",
   "private": true,
   "type": "module",
   "description": "Blattgold – datenschutzfreundlicher PDF-Editor im Browser",
   "scripts": {
     "start": "python3 -m http.server 8080",
-    "test": "node tests/e2e.mjs"
+    "test": "node tests/e2e.mjs",
+    "test:mcp": "npm test --prefix mcp"
   },
   "devDependencies": {
     "pdf-lib": "1.17.1",

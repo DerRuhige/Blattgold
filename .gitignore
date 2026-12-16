@@ -1,4 +1,5 @@
 node_modules/
 tests/.tmp/
+mcp/.tmp/
 .netlify/
 .claude/

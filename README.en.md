@@ -34,10 +34,14 @@ A privacy-friendly PDF editor in the style of Adobe Acrobat – Made in Europe w
 - **Large documents** – pages and thumbnails are rendered only while scrolling (lazy loading)
 - **AI assistant (optional)** – chat with the document & summarize it via [Mistral AI](https://mistral.ai)
 - **No cloud connection** – everything is processed locally in your browser
+- **MCP server for AI agents** – with `blattgold-mcp` (folder [`mcp/`](mcp/)), Claude Desktop, Claude Code, Cursor & co. can edit PDFs directly: redact, merge, headers/footers, password protection and more — locally via stdio, no uploads
 
 ---
 
 ## Changelog
+
+**1.7.0**
+- **MCP server `blattgold-mcp`** (new folder `mcp/`): PDF editing from within AI agents — 15 tools (extract & search text, merge, extract/delete/rotate pages, annotations, **true redaction**, headers/footers with Bates numbering, watermark, metadata, bookmarks, password protection, attachments), running locally over stdio, the original file is never modified; includes a self-check (19 checks) and a CI job
 
 **1.6.1**
 - Bugfix round: images and signatures now land exactly at the click point at any zoom level (previously screen px and PDF units were mixed up)
@@ -128,6 +132,31 @@ npm install
 npm test
 ```
 
+### MCP server (AI agents)
+
+The folder [`mcp/`](mcp/) contains **blattgold-mcp**: an MCP server (Model Context Protocol) that lets AI agents such as Claude Desktop, Claude Code, or Cursor edit PDF files directly — 15 tools, including true redaction, Bates numbering, and password protection. The server runs locally over stdio; your PDFs never leave the machine.
+
+```bash
+cd mcp
+npm install
+npm test        # self-check (19 checks)
+```
+
+Wiring it up in Claude Desktop (`claude_desktop_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "blattgold": {
+      "command": "node",
+      "args": ["/path/to/Blattgold/mcp/server.js"]
+    }
+  }
+}
+```
+
+Details, the tool list, and setup for other clients: [`mcp/README.md`](mcp/README.md).
+
 ---
 
 ## Project structure
@@ -141,13 +170,17 @@ blattgold/
 │   └── app.js            All logic: rendering, tools, saving
 ├── tests/
 │   └── e2e.mjs           E2E suite (Playwright, generates its own test PDFs)
+├── mcp/
+│   ├── server.js         blattgold-mcp: MCP server for AI agents (15 tools)
+│   ├── ops.js            PDF operations of the server
+│   └── test.mjs          Self-check (19 checks via stdio client)
 ├── manifest.webmanifest  PWA manifest (app installation)
 ├── sw.js                Service worker (offline support)
 ├── assets/
 │   ├── readme-banner.png
 │   └── icon-192/512.png  App icons
 ├── .github/
-│   └── workflows/ci.yml  GitHub Actions: E2E tests on every push
+│   └── workflows/ci.yml  GitHub Actions: E2E tests + MCP self-check on every push
 ├── netlify.toml          Hosting configuration
 └── package.json          Test dependencies
 ```

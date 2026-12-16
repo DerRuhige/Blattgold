@@ -1,0 +1,29 @@
+{
+  "name": "blattgold-mcp",
+  "version": "1.0.0",
+  "description": "MCP-Server fuer Blattgold: PDFs bearbeiten (Schwaerzen, Zusammenfuehren, Kopf-/Fusszeilen, Schutz und mehr) direkt aus KI-Agenten. Dateien bleiben lokal.",
+  "type": "module",
+  "bin": {
+    "blattgold-mcp": "server.js"
+  },
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.5.0",
+    "pdf-lib": "1.17.1",
+    "pdfjs-dist": "3.11.174",
+    "zod": "^4.2.0"
+  },
+  "optionalDependencies": {
+    "@cantoo/pdf-lib": "2.5.0"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.5.0"
+  }
+}

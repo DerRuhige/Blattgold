@@ -34,10 +34,14 @@ Ein datenschutzfreundlicher PDF-Editor im Stil von Adobe Acrobat – Made in Eur
 - **Große Dokumente** – Seiten und Thumbnails werden erst beim Scrollen gerendert (Lazy Loading)
 - **KI-Assistent (optional)** – mit dem Dokument chatten & zusammenfassen lassen via [Mistral AI](https://mistral.ai)
 - **Keine Cloud-Anbindung** – alles verarbeitet der Browser lokal
+- **MCP-Server für KI-Agenten** – mit `blattgold-mcp` (Ordner [`mcp/`](mcp/)) können Claude Desktop, Claude Code, Cursor & Co. PDFs direkt bearbeiten: schwärzen, zusammenführen, Kopf-/Fusszeilen, Passwortschutz und mehr — lokal über stdio, ohne Uploads
 
 ---
 
 ## Changelog
+
+**1.7.0**
+- **MCP-Server `blattgold-mcp`** (neuer Ordner `mcp/`): PDF-Bearbeitung aus KI-Agenten heraus — 15 Tools (Text extrahieren & suchen, Zusammenführen, Seiten extrahieren/löschen/drehen, Annotationen, **echtes Schwärzen**, Kopf-/Fusszeilen mit Bates, Wasserzeichen, Metadaten, Lesezeichen, Passwortschutz, Anhänge), lokal über stdio, Originaldatei bleibt unangetastet; inkl. Self-Check (19 Prüfungen) und CI-Job
 
 **1.6.1**
 - Bugfix-Runde: Bilder und Unterschriften sitzen jetzt auch bei Zoomstufen ≠ 100 % exakt am Klickpunkt (vorher vermischten Screen- und PDF-Einheiten die Platzierung)
@@ -128,6 +132,31 @@ npm install
 npm test
 ```
 
+### MCP-Server (KI-Agenten)
+
+Im Ordner [`mcp/`](mcp/) liegt **blattgold-mcp**: ein MCP-Server (Model Context Protocol), mit dem KI-Agenten wie Claude Desktop, Claude Code oder Cursor PDF-Dateien direkt bearbeiten können — 15 Tools, inklusive echtem Schwärzen, Bates-Nummerierung und Passwortschutz. Der Server läuft lokal über stdio; PDFs verlassen den Rechner nicht.
+
+```bash
+cd mcp
+npm install
+npm test        # Self-Check (19 Prüfungen)
+```
+
+Einbindung bei Claude Desktop (`claude_desktop_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "blattgold": {
+      "command": "node",
+      "args": ["/pfad/zu/Blattgold/mcp/server.js"]
+    }
+  }
+}
+```
+
+Details, Tool-Liste und Einbindung für weitere Clients: [`mcp/README.md`](mcp/README.md).
+
 ---
 
 ## Projektstruktur
@@ -141,13 +170,17 @@ blattgold/
 │   └── app.js            Gesamte Logik: Rendering, Werkzeuge, Speichern
 ├── tests/
 │   └── e2e.mjs           E2E-Suite (Playwright, generiert eigene Test-PDFs)
+├── mcp/
+│   ├── server.js         blattgold-mcp: MCP-Server für KI-Agenten (15 Tools)
+│   ├── ops.js            PDF-Operationen des Servers
+│   └── test.mjs          Self-Check (19 Prüfungen über stdio-Client)
 ├── manifest.webmanifest  PWA-Manifest (App-Installation)
 ├── sw.js                Service Worker (offline-fähig)
 ├── assets/
 │   ├── readme-banner.png
 │   └── icon-192/512.png  App-Icons
 ├── .github/
-│   └── workflows/ci.yml  GitHub Actions: E2E-Tests bei jedem Push
+│   └── workflows/ci.yml  GitHub Actions: E2E-Tests + MCP-Self-Check bei jedem Push
 ├── netlify.toml          Hosting-Konfiguration
 └── package.json          Test-Abhängigkeiten
 ```
