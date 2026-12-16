@@ -1,1 +1,0 @@
-/tmp/shotenv/node_modules/node_modules/x
