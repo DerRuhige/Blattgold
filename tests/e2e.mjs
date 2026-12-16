@@ -728,6 +728,34 @@ function inflateAllStreams(buf) {
     txtContent.includes("Seite 1") && /RECHNUNG/.test(txtContent),
     JSON.stringify(txtContent.slice(0, 100)));
 
+  /* 23) Bild-Platzierung bei Zoom 2: Klickpunkt = Bildoberkante (Screen-px vs PDF-Einheiten) */
+  await page.setInputFiles("#fileInput", join(tmp, "stress.pdf"));
+  await page.waitForTimeout(2000);
+  await page.evaluate(async () => {
+    state.scale = 2;
+    await renderAll();
+    await new Promise((r) => setTimeout(r, 500));
+    const cv = document.createElement("canvas");
+    cv.width = 200; cv.height = 100;
+    const c2 = cv.getContext("2d");
+    c2.fillStyle = "#22c55e";
+    c2.fillRect(0, 0, 200, 100);
+    state.pendingImage = cv.toDataURL("image/png");
+    setTool("image");
+  });
+  const imgBox = await page.locator('.page-wrap[data-page-index="0"]').boundingBox();
+  await page.mouse.click(imgBox.x + 100, imgBox.y + 100);
+  await page.waitForTimeout(500);
+  const imgAnn = await page.evaluate(() => {
+    const a = (state.pageAnnotations[0] || []).find((x) => x.type === "image");
+    return a ? { x: a.x, y: a.y, w: a.w, h: a.h } : null;
+  });
+  /* Klick (100,100) bei scale 2 = PDF (50, 792); Bild 200x100 haengt mit der
+     Oberkante am Klickpunkt: x=50, y=792-100=692. Der alte Bug haette y=742 geliefert. */
+  check("Bild-Platzierung: Klickpunkt bei Zoom 2 = Bildoberkante",
+    !!imgAnn && Math.abs(imgAnn.x - 50) < 2 && Math.abs(imgAnn.y - 692) < 2 && imgAnn.w === 200 && imgAnn.h === 100,
+    JSON.stringify(imgAnn));
+
   check("Keine JS-Fehler", jsErrors === 0, `Fehler=${jsErrors}`);
 
   await browser.close();
