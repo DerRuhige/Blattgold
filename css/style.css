@@ -921,6 +921,7 @@ select, #sizePicker, #aiKeyInput, #aiInput, .export-row input, .protect-fields i
   flex-direction: column;
   z-index: 220;
 }
+.menu-wrap { position: relative; }
 #btnDocMenu { position: relative; }
 .doc-menu button {
   text-align: left;

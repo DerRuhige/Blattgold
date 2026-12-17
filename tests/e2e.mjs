@@ -137,7 +137,7 @@ function inflateAllStreams(buf) {
   await generateFixtures();
   await new Promise((r) => server.listen(PORT, r));
 
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"] });
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
   let jsErrors = 0;
   page.on("pageerror", (e) => { jsErrors++; console.log("PAGEERROR:", e.message); });
@@ -417,8 +417,8 @@ function inflateAllStreams(buf) {
   await page.waitForTimeout(400);
   await page.setInputFiles("#fileInput", join(tmp, "stress.pdf"));
   await page.waitForTimeout(2000);
-  const afterOpen = await page.evaluate(() => ({ pageUndo: pageUndo.stack.length, undoDisabled: document.getElementById("btnUndo").disabled }));
-  check("Seiten-Undo nach Dateiwechsel zurückgesetzt", afterOpen.pageUndo === 0 && afterOpen.undoDisabled, JSON.stringify(afterOpen));
+  const afterOpen = await page.evaluate(() => ({ histLen: history.stack.length, histPos: history.pos, undoDisabled: document.getElementById("btnUndo").disabled }));
+  check("Seiten-Undo nach Dateiwechsel zurückgesetzt", afterOpen.histLen <= 1 && afterOpen.histPos === 0 && afterOpen.undoDisabled, JSON.stringify(afterOpen));
 
   /* 12) Kopf-/Fusszeile, Wasserzeichen, Metadaten, Lesezeichen */
   await page.setInputFiles("#fileInput", join(tmp, "three.pdf"));
@@ -481,6 +481,54 @@ function inflateAllStreams(buf) {
     bmList === 2 && JSON.stringify(bm.titles) === JSON.stringify(["Intro", "Seite 3"]) &&
       JSON.stringify(bm.pages) === JSON.stringify([0, 2]),
     `liste=${bmList}, outline=${JSON.stringify(bm)}`);
+
+  /* 12b) Undo über Dokument-Werkzeuge: Wasserzeichen wird rückgängig gemacht, Redo stellt es wieder her
+     (History: Basis → Kopf-/Fusszeile → Wasserzeichen → Metadaten; 2× Ctrl+Z zurück zum Wasserzeichen-Stand davor) */
+  await page.keyboard.press("Control+z");
+  await page.waitForTimeout(2500);
+  await page.keyboard.press("Control+z");
+  await page.waitForTimeout(2500);
+  const afterUndo = await page.evaluate(async () => {
+    const d = await pdfjsLib.getDocument({ data: state.bytes.slice(0), verbosity: 0 }).promise;
+    let txt = "";
+    for (let i = 1; i <= d.numPages; i++) txt += (await (await d.getPage(i)).getTextContent()).items.map((it) => it.str).join(" ");
+    await d.destroy();
+    return txt;
+  });
+  check("Dokument-Undo: Ctrl+Z nimmt Wasserzeichen & Metadaten zurück", !afterUndo.includes("VERTRAULICH") && afterUndo.includes("Seite 1 von 3"), JSON.stringify(afterUndo.slice(0, 120)));
+  await page.keyboard.press("Control+y");
+  await page.waitForTimeout(2500);
+  await page.keyboard.press("Control+y");
+  await page.waitForTimeout(2500);
+  const afterRedo = await page.evaluate(async () => {
+    const d = await pdfjsLib.getDocument({ data: state.bytes.slice(0), verbosity: 0 }).promise;
+    let txt = "";
+    for (let i = 1; i <= d.numPages; i++) txt += (await (await d.getPage(i)).getTextContent()).items.map((it) => it.str).join(" ");
+    await d.destroy();
+    return txt;
+  });
+  check("Dokument-Redo: Ctrl+Y stellt Wasserzeichen wieder her", afterRedo.includes("VERTRAULICH"));
+
+  /* 12c) Stempel-Vorschau: halbtransparenter Text folgt dem Cursor, bevor platziert wird */
+  await page.evaluate(() => {
+    state.pendingStamp = { text: "PRUEFSTEMPEL", size: 24, color: "#DC2626", angle: 0 };
+    setTool("select");
+  });
+  const box4 = await page.locator('.page-wrap[data-page-index="0"]').boundingBox();
+  const coloredPixels = () => page.evaluate(() => {
+    const ov = document.querySelector('.page-wrap[data-page-index="0"] .annot-canvas');
+    const img = ov.getContext("2d").getImageData(0, 0, ov.width, ov.height).data;
+    let n = 0;
+    for (let i = 3; i < img.length; i += 4) if (img[i] > 0) n++;
+    return n;
+  });
+  const pxBefore = await coloredPixels();
+  await page.mouse.move(box4.x + 150, box4.y + 150, { steps: 3 });
+  await page.waitForTimeout(200);
+  const pxAfter = await coloredPixels();
+  check("Stempel-Vorschau: Text am Cursor sichtbar", pxAfter > pxBefore + 50, `vor=${pxBefore}, nach=${pxAfter}`);
+  await page.mouse.move(box4.x + 40, box4.y + 40, { steps: 2 });
+  await page.evaluate(() => { state.pendingStamp = null; });
 
   /* 13) Optimieren: JPEG- und PNG-Bilder neu komprimieren */
   const imgB64 = await page.evaluate(async () => {

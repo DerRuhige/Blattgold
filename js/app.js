@@ -60,86 +60,84 @@ const state = {
 
 let dragThumb = null; // Seitenbild, das gerade per Drag & Drop sortiert wird
 
-/* ---------- Undo / Redo (Snapshots aller Annotationen) ---------- */
+/* ---------- Undo / Redo (eine gemeinsame History fuer Annotations- und
+   Dokument-Aenderungen; Eintraege mit 'bytes' stellen die ganze Datei her) ---------- */
 
 const history = { stack: [], pos: -1 };
+const DOC_SNAPSHOT_LIMIT = 10;
 
 function snap() {
   return JSON.stringify(state.pageAnnotations);
 }
 
 function resetHistory() {
-  history.stack = [snap()];
+  history.stack = [{ ann: snap(), bytes: state.bytes ? state.bytes.slice(0) : null }];
   history.pos = 0;
   updateChrome();
 }
 
 function pushHistory() {
   history.stack = history.stack.slice(0, history.pos + 1);
-  history.stack.push(snap());
-  if (history.stack.length > 60) history.stack.shift();
+  history.stack.push({ ann: snap(), bytes: null });
+  trimHistory();
   history.pos = history.stack.length - 1;
   updateChrome();
 }
 
-/* ---------- Undo für Seitenoperationen (Byte-Snapshots) ---------- */
-
-const pageUndo = { stack: [], pos: -1 };
-
-function pushPageSnapshot() {
-  pageUndo.stack = pageUndo.stack.slice(0, pageUndo.pos + 1);
-  pageUndo.stack.push({
-    bytes: state.bytes.slice(0),
-    annotations: JSON.parse(JSON.stringify(state.pageAnnotations)),
-  });
-  if (pageUndo.stack.length > 10) pageUndo.stack.shift();
-  pageUndo.pos = pageUndo.stack.length - 1;
+/* Nach einer Byte-Aenderung (Wasserzeichen, Kopf-/Fusszeile, OCR, Seitenoperation, …):
+   vorherige Bytes am bisherigen Top-Eintrag sichern, neuen Zustand als Byte-Eintrag pushen. */
+function pushDocHistory(oldBytes) {
+  history.stack = history.stack.slice(0, history.pos + 1);
+  const prev = history.stack[history.pos];
+  if (prev && !prev.bytes && oldBytes) prev.bytes = oldBytes.slice(0);
+  history.stack.push({ ann: snap(), bytes: state.bytes.slice(0) });
+  trimHistory();
+  history.pos = history.stack.length - 1;
+  updateChrome();
 }
 
-function resetPageUndo() {
-  pageUndo.stack = [];
-  pageUndo.pos = -1;
+function trimHistory() {
+  while (history.stack.filter((e) => e.bytes).length > DOC_SNAPSHOT_LIMIT) {
+    const i = history.stack.findIndex((e) => e.bytes);
+    history.stack.splice(i, 1);
+  }
+  while (history.stack.length > 60) history.stack.shift();
 }
 
-function captureUndoSlot() {
-  return {
-    bytes: state.bytes.slice(0),
-    annotations: JSON.parse(JSON.stringify(state.pageAnnotations)),
-  };
-}
-
-async function restorePageSnapshot(snap) {
-  state.bytes = snap.bytes;
-  state.pageAnnotations = snap.annotations;
-  state.sel = [];
-  state.extractedText = null;
-  state.extractionPromise = null;
-  await loadDocument();
-}
-
-async function undoPageOp() {
-  if (pageUndo.pos < 0) return false;
-  const snap = pageUndo.stack[pageUndo.pos];
-  pageUndo.stack[pageUndo.pos] = captureUndoSlot();
-  pageUndo.pos--;
-  await restorePageSnapshot(snap);
+/* Billiger Vergleich: Laenge + Kopf + Schwanz reichen praktisch aus */
+function sameBytes(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  const n = Math.min(2048, a.length);
+  for (let i = 0; i < n; i++) if (a[i] !== b[i]) return false;
+  for (let i = 0; i < n; i++) if (a[a.length - 1 - i] !== b[b.length - 1 - i]) return false;
   return true;
 }
 
-async function redoPageOp() {
-  if (pageUndo.pos + 1 >= pageUndo.stack.length) return false;
-  pageUndo.pos++;
-  const snap = pageUndo.stack[pageUndo.pos];
-  pageUndo.stack[pageUndo.pos] = captureUndoSlot();
-  await restorePageSnapshot(snap);
-  return true;
+async function restoreHistoryEntry(entry) {
+  if (entry.bytes && !sameBytes(state.bytes, entry.bytes)) {
+    state.bytes = entry.bytes;
+    state.pageAnnotations = JSON.parse(entry.ann);
+    setSelection(null);
+    state.extractedText = null;
+    state.extractionPromise = null;
+    await loadDocument(true);
+    state.currentPage = Math.min(state.currentPage, state.pdfDoc.numPages - 1);
+    updatePageLabel();
+    renderOutline();
+    state.dirty = history.pos > 0;
+    updateChrome();
+    state.pageAnnotations.forEach((_, i) => updateThumbBadge(i));
+  } else {
+    applySnapshot(entry.ann);
+  }
 }
 
 /* Mehrere schnelle Aktionen (z. B. Pfeiltasten) zu einem Undo-Schritt zusammenfassen */
 let lastCoalesce = null;
 function pushHistoryCoalesced(tag) {
   const now = Date.now();
-  if (lastCoalesce && lastCoalesce.tag === tag && now - lastCoalesce.t < 900 && history.pos > 0) {
+  if (lastCoalesce && lastCoalesce.tag === tag && now - lastCoalesce.t < 900 && history.pos > 0
+    && !history.stack[history.pos].bytes) {
     history.stack.splice(history.pos, 1);
   }
   lastCoalesce = { tag, t: now };
@@ -158,29 +156,23 @@ function applySnapshot(json) {
 }
 
 function undo() {
-  if (state.bytes && history.pos > 0) {
-    history.pos--;
-    applySnapshot(history.stack[history.pos]);
+  if (!state.bytes || history.pos <= 0) {
+    toastInfo("Nichts rückgängig zu tun.");
     return;
   }
-  if (state.bytes && pageUndo.pos >= 0) {
-    undoPageOp().catch((err) => console.error(err));
-    return;
-  }
-  toastInfo("Nichts rückgängig zu tun.");
+  history.pos--;
+  updateChrome();
+  restoreHistoryEntry(history.stack[history.pos]).catch((err) => console.error(err));
 }
 
 function redo() {
-  if (state.bytes && history.pos < history.stack.length - 1) {
-    history.pos++;
-    applySnapshot(history.stack[history.pos]);
+  if (!state.bytes || history.pos >= history.stack.length - 1) {
+    toastInfo("Nichts wiederherzustellen.");
     return;
   }
-  if (state.bytes && pageUndo.pos + 1 < pageUndo.stack.length) {
-    redoPageOp().catch((err) => console.error(err));
-    return;
-  }
-  toastInfo("Nichts wiederherzustellen.");
+  history.pos++;
+  updateChrome();
+  restoreHistoryEntry(history.stack[history.pos]).catch((err) => console.error(err));
 }
 
 /* ---------- DOM ---------- */
@@ -226,7 +218,6 @@ async function openFile(file) {
     state.currentPage = 0;
     state.savedAt = null;
     setTool("select");
-    resetPageUndo();
     await loadDocument();
     state.activeTabId = "t" + tabSeq++;
     state.tabs.push({
@@ -245,7 +236,7 @@ async function openFile(file) {
   }
 }
 
-async function loadDocument() {
+async function loadDocument(keepHistory = false) {
   /* Beobachter des alten Dokuments zuerst stoppen, sonst rendern sie Seiten eines bereits zerstörten Dokuments */
   if (thumbObserver) { thumbObserver.disconnect(); thumbObserver = null; }
   if (lazyObserver) { lazyObserver.disconnect(); lazyObserver = null; }
@@ -270,7 +261,7 @@ async function loadDocument() {
   state.dirty = false;
   state.search = null;
   updateSearchUI();
-  resetHistory();
+  if (!keepHistory) resetHistory();
   await renderAll();
   await renderThumbs();
   renderOutline();
@@ -882,6 +873,33 @@ function attachOverlayHandlers(overlay, pageIndex, page, viewport, scale) {
     drawAnnotations(pageIndex, overlay, viewport);
     drawSelection(overlay, viewport, scale, pageIndex);
   };
+
+  /* Stempel-Vorschau: halbtransparent am Cursor mitfahren, solange ein Stempel platziert wird */
+  const drawStampPreview = (p) => {
+    const st = state.pendingStamp;
+    if (!st) return;
+    redraw();
+    const ctx = getOverlayCtx(overlay);
+    const ang = st.angle ? (st.angle * Math.PI) / 180 : 0;
+    ctx.save();
+    ctx.globalAlpha = 0.45;
+    ctx.fillStyle = st.color;
+    ctx.font = fontFor({ family: "sans", bold: true, size: st.size }, state.scale);
+    ctx.translate(p.x, p.y);
+    ctx.rotate(-ang);
+    ctx.textBaseline = "alphabetic";
+    ctx.fillText(st.text, 0, 0);
+    ctx.restore();
+  };
+  overlay.addEventListener("pointermove", (e) => {
+    if (state.pendingStamp && state.tool === "select" && !drag) {
+      e.preventDefault();
+      drawStampPreview(overlayPos(overlay, e));
+    }
+  });
+  overlay.addEventListener("pointerleave", () => {
+    if (state.pendingStamp && state.tool === "select") redraw();
+  });
 
   overlay.addEventListener("pointerdown", (e) => {
     e.preventDefault();
@@ -2263,7 +2281,7 @@ function downloadBytes(bytes, filename, type) {
 /* ---------- Seitenoperationen (sofort wirksam, pdf-lib) ---------- */
 
 async function rebuildPdf(op) {
-  pushPageSnapshot();
+  const oldBytes = state.bytes;
   loading.classList.remove("hidden");
   try {
     const src = await PDFDocument.load(state.bytes, { ignoreEncryption: true });
@@ -2326,8 +2344,9 @@ async function rebuildPdf(op) {
     state.extractedText = null;
     state.extractionPromise = null;
 
-    await loadDocument();
+    await loadDocument(true);
     state.currentPage = Math.min(state.currentPage, state.pdfDoc.numPages - 1);
+    pushDocHistory(oldBytes);
     updatePageLabel();
   } catch (err) {
     console.error(err);
@@ -2498,8 +2517,8 @@ function updateChrome() {
   const hasDoc = !!state.pdfDoc;
   document.body.classList.toggle("no-doc", !hasDoc);
   document.querySelectorAll(".needs-doc").forEach((b) => { b.disabled = !hasDoc; });
-  const canUndo = hasDoc && (history.pos > 0 || pageUndo.pos >= 0);
-  const canRedo = hasDoc && (history.pos < history.stack.length - 1 || pageUndo.pos + 1 < pageUndo.stack.length);
+  const canUndo = hasDoc && history.pos > 0;
+  const canRedo = hasDoc && history.pos < history.stack.length - 1;
   $("btnUndo").disabled = !canUndo;
   $("btnRedo").disabled = !canRedo;
   const info = $("docInfo");
@@ -2769,7 +2788,6 @@ async function newBlankPdf() {
     state.currentPage = 0;
     setSelection(null);
     state.savedAt = null;
-    resetPageUndo();
     await loadDocument();
     state.activeTabId = "t" + tabSeq++;
     state.tabs.push({
@@ -3100,8 +3118,9 @@ function closeModal(id) { $(id).classList.add("hidden"); }
 
 async function applyDocBytes(newBytes, message) {
   const keepOutline = state.outline;
+  const oldBytes = state.bytes;
   state.bytes = newBytes;
-  await loadDocument();
+  await loadDocument(true);
   if (keepOutline && keepOutline.length) state.outline = keepOutline;
   renderOutline();
   state.dirty = true;
@@ -3113,6 +3132,7 @@ async function applyDocBytes(newBytes, message) {
     tab.annotations = state.pageAnnotations;
     renderTabs();
   }
+  pushDocHistory(oldBytes);
   updateChrome();
   if (message) toastInfo(message);
 }
@@ -3705,13 +3725,12 @@ async function runOcr(cfg) {
     const pdf = await PDFDocument.load(state.bytes, { ignoreEncryption: true });
     const font = await pdf.embedFont(StandardFonts.Helvetica);
     const pages = pdf.getPages();
-    let linesAdded = 0, pagesDone = 0, pagesSkipped = 0;
+    let linesAdded = 0, pagesDone = 0;
     for (let k = 0; k < targets.length; k++) {
       if (ocrAbort) break;
       const i = targets[k];
       ocrProgress(`Seite ${i + 1} von ${targets[targets.length - 1] + 1} wird gelesen …`, k / Math.max(1, targets.length));
       const jsPage = await state.pdfDoc.getPage(i + 1);
-      if (jsPage.rotate % 360 !== 0) { pagesSkipped++; continue; }
       const viewport = jsPage.getViewport({ scale: 2 });
       const canvas = document.createElement("canvas");
       canvas.width = Math.round(viewport.width);
@@ -3721,7 +3740,9 @@ async function runOcr(cfg) {
       c2.fillRect(0, 0, canvas.width, canvas.height);
       await jsPage.render({ canvasContext: c2, viewport }).promise;
       const { data } = await worker.recognize(canvas, {}, { text: true, blocks: true });
-      const { width: pw, height: ph } = pages[i].getSize();
+      /* Bounding-Boxen liegen im Viewport-Raum (Skalierung + Drehung inklusive);
+         convertToPdfPoint mappt sie in PDF-Koordinaten — funktioniert damit auch
+         auf gedrehten Seiten (die Zeile wird mitgedreht gezeichnet). */
       const walk = (blocks) => {
         for (const b of blocks || []) {
           for (const par of b.paragraphs || []) {
@@ -3736,12 +3757,17 @@ async function runOcr(cfg) {
                 null
               );
               if (!bb) continue;
-              const scale = 2;
-              const x = bb.x0 / scale;
-              const size = Math.max(4, ((bb.y1 - bb.y0) / scale) * 0.85);
-              const y = ph - bb.y1 / scale;
+              /* Bild-Koordinaten haben y=0 oben; bb.y1 ist die Unterkante ≈ Grundlinie */
+              const p0 = viewport.convertToPdfPoint(bb.x0, bb.y1); /* Zeilenanfang */
+              const p1 = viewport.convertToPdfPoint(bb.x1, bb.y1); /* Zeilenende */
+              const pT = viewport.convertToPdfPoint(bb.x0, bb.y0); /* Oberkante */
+              const wPt = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+              const hPt = Math.hypot(pT[0] - p0[0], pT[1] - p0[1]);
+              const size = Math.max(4, hPt * 0.85);
+              const ang = (Math.atan2(p1[1] - p0[1], p1[0] - p0[0]) * 180) / Math.PI;
               pages[i].drawText(escapeWinAnsi(text), {
-                x, y, size, font, color: rgb(0, 0, 0), opacity: 0,
+                x: p0[0], y: p0[1], size, font, color: rgb(0, 0, 0), opacity: 0,
+                rotate: degrees(Math.round(ang)),
               });
               linesAdded++;
             }
@@ -3755,7 +3781,9 @@ async function runOcr(cfg) {
     ocrProgress("Speichern …", 0.98);
     await applyDocBytes(
       await pdf.save(),
-      `OCR fertig: ${linesAdded} Textzeilen auf ${pagesDone} Seite${pagesDone === 1 ? "" : "n"}${pagesSkipped ? `, ${pagesSkipped} gedrehte Seite(n) übersprungen` : ""}.`
+      linesAdded > 0
+        ? `OCR fertig: ${linesAdded} Textzeilen auf ${pagesDone} Seite${pagesDone === 1 ? "" : "n"} erkannt — das Dokument ist jetzt durchsuchbar (Strg+F), kopierbar und schwärzbar.`
+        : `OCR fertig, aber kein Text erkannt (0 Zeilen auf ${pagesDone} Seite${pagesDone === 1 ? "" : "n"}). Mögliche Ursachen: leere Seiten, sehr kleine oder unscharfe Schrift.`
     );
   } finally {
     worker.terminate().catch(() => {});
@@ -3844,7 +3872,6 @@ async function restoreTab(tab) {
   state.extractedText = null;
   state.extractionPromise = null;
   state.search = null;
-  resetPageUndo();
   loading.classList.remove("hidden");
   try {
     await loadDocument();
