@@ -262,6 +262,7 @@ async function loadDocument(keepHistory = false) {
   state.search = null;
   updateSearchUI();
   if (!keepHistory) resetHistory();
+  viewer.dataset.pageIn = "1";
   await renderAll();
   await renderThumbs();
   renderOutline();
@@ -455,6 +456,10 @@ async function renderAll() {
     const wrap = document.createElement("div");
     wrap.className = "page-wrap";
     wrap.dataset.pageIndex = i;
+    if (viewer.dataset.pageIn === "1") {
+      wrap.classList.add("page-in");
+      wrap.style.animationDelay = Math.min(i * 24, 216) + "ms";
+    }
     wrap.style.width = viewport.width + "px";
     wrap.style.containIntrinsicSize = "auto " + viewport.width + "px " + (viewport.height + 28) + "px";
 
@@ -494,6 +499,7 @@ async function renderAll() {
     const thumb = thumbList.querySelector(`[data-page-index="${i}"]`);
     if (thumb) thumb.classList.toggle("active", i === state.currentPage);
   }
+  delete viewer.dataset.pageIn; /* Fade-in nur beim ersten Aufbau nach dem Oeffnen */
 
   /* Sichtbare Seiten sofort rendern, den Rest beim Scrollen nachreichen */
   lazyObserver = new IntersectionObserver(
@@ -520,7 +526,11 @@ async function renderAll() {
   if (anchor && scroller) {
     const el = viewer.querySelector(`.page-wrap[data-page-index="${anchor.pageIndex}"]`);
     if (el) {
+      /* sofort springen, nicht smooth — hier wird nur die Zoom-Position wiederhergestellt */
+      const prevBehavior = scroller.style.scrollBehavior;
+      scroller.style.scrollBehavior = "auto";
       scroller.scrollTop = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - anchor.offset;
+      scroller.style.scrollBehavior = prevBehavior;
     }
   }
   updateZoomLabel();

@@ -145,7 +145,7 @@ a.btn { text-decoration: none; }
   border-radius: var(--radius);
   padding: 0 12px;
   cursor: pointer;
-  transition: background 100ms, border-color 100ms, color 100ms, box-shadow 100ms;
+  transition: background 100ms, border-color 100ms, color 100ms, box-shadow 100ms, transform 100ms;
 }
 .btn svg {
   width: 16px; height: 16px;
@@ -153,7 +153,7 @@ a.btn { text-decoration: none; }
   stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round;
 }
 .btn:hover { background: var(--surface-2); border-color: #9CA3AF; }
-.btn:active { background: var(--surface-3); }
+.btn:active { background: var(--surface-3); transform: scale(.96); }
 .btn:disabled, .btn[aria-disabled="true"] { opacity: .4; cursor: default; pointer-events: none; }
 
 .btn-icon { padding: 0; width: var(--ctrl-h); }
@@ -261,9 +261,9 @@ a.btn { text-decoration: none; }
   border: 1px solid transparent;
   border-radius: var(--radius);
   cursor: pointer;
-  transition: border-color 100ms, background 100ms, box-shadow 100ms;
+  transition: border-color 100ms, background 100ms, box-shadow 100ms, transform 120ms;
 }
-.thumb:hover { background: var(--surface-2); border-color: var(--border); }
+.thumb:hover { background: var(--surface-2); border-color: var(--border); transform: translateY(-1px); }
 .thumb.active { border-color: var(--accent); background: var(--accent-soft); }
 
 .thumb canvas {
@@ -499,6 +499,7 @@ select, #sizePicker, #aiKeyInput, #aiInput, .export-row input, .protect-fields i
   overflow: auto;
   position: relative;
   background: var(--bg);
+  scroll-behavior: smooth;
 }
 
 .viewer {
@@ -760,11 +761,6 @@ select, #sizePicker, #aiKeyInput, #aiInput, .export-row input, .protect-fields i
 .save-stamp-date { font-variant-numeric: tabular-nums; font-size: 11px; opacity: .7; }
 .save-stamp.hidden { display: none; }
 
-@keyframes chipIn {
-  from { transform: translateY(8px); opacity: 0; }
-  to { transform: translateY(0); opacity: 1; }
-}
-
 /* ---------- Modal ---------- */
 
 .modal {
@@ -782,7 +778,9 @@ select, #sizePicker, #aiKeyInput, #aiInput, .export-row input, .protect-fields i
   box-shadow: var(--shadow-lg);
   padding: 22px;
   width: min(560px, 100%);
-  animation: chipIn .18s ease-out both;
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  animation: chipIn .18s cubic-bezier(.2, .8, .3, 1) both;
 }
 .modal-box h3 { font-size: 16px; font-weight: 600; color: var(--text); margin-bottom: 6px; }
 .modal-hint { font-size: 13px; color: var(--text-dim); margin-bottom: 16px; line-height: 1.45; }
@@ -830,7 +828,7 @@ select, #sizePicker, #aiKeyInput, #aiInput, .export-row input, .protect-fields i
   z-index: 200;
   max-width: calc(100vw - 32px);
 }
-.toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+.toast.show { opacity: 1; transform: translateX(-50%) translateY(0); transition: opacity 200ms, transform 260ms cubic-bezier(.2, .9, .3, 1.1); }
 
 .hidden { display: none !important; }
 
@@ -845,6 +843,30 @@ select, #sizePicker, #aiKeyInput, #aiInput, .export-row input, .protect-fields i
     transition-duration: .01ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* ---------- Animationen (dezent) ---------- */
+
+@keyframes menuIn {
+  from { opacity: 0; transform: translateY(-4px) scale(.98); }
+  to { opacity: 1; transform: none; }
+}
+.doc-menu:not(.hidden) {
+  animation: menuIn .16s cubic-bezier(.2, .8, .3, 1) both;
+  transform-origin: top right;
+}
+
+@keyframes pageIn {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+.page-wrap.page-in { animation: pageIn .3s ease-out both; }
+
+.tab-panel:not(.hidden) { animation: fadeIn .18s ease-out both; }
+
+@keyframes chipIn {
+  from { opacity: 0; transform: translateY(6px) scale(.97); }
+  to { opacity: 1; transform: none; }
 }
 
 /* ---------- Responsive ---------- */
@@ -882,6 +904,10 @@ select, #sizePicker, #aiKeyInput, #aiInput, .export-row input, .protect-fields i
   }
   .ai-drawer { width: 100%; }
   .doc-info { display: none; }
+  .sidebar { max-width: 82vw; }
+  .modal { padding: 10px; }
+  .modal-box { padding: 16px; }
+  .hf-grid { grid-template-columns: 1fr 1fr; }
   .toolbar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   .tb-spacer { flex: 0 0 8px; }
   .topbar { gap: 8px; padding: 0 8px; }
@@ -898,10 +924,19 @@ select, #sizePicker, #aiKeyInput, #aiInput, .export-row input, .protect-fields i
   .brand-name { display: none; }
   .drop-card { padding: 28px 18px 22px; }
   .feature-list { display: none; }
+  .viewer { padding: 16px 8px 40px; gap: 16px; }
+  .modal-box { padding: 14px; }
+  .hf-grid { grid-template-columns: 1fr; }
+  .protect-fields { gap: 8px; }
 }
 
 @media (pointer: coarse) {
   .drop-shortcut { display: none; }
+  /* Groessere Touch-Ziele in Toolbar und Werkzeugleiste */
+  .toolbar .btn, .topbar-actions .btn { min-height: 40px; }
+  .tool { min-width: 40px; min-height: 40px; }
+  .doc-menu button { padding: 11px 12px; }
+  .sidebar-tabs .tab { padding: 12px 10px; }
 }
 
 
